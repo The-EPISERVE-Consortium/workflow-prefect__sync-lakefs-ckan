@@ -445,9 +445,10 @@ def model_card_extras(card: dict | None) -> dict:
         if f"episerve:{section}" in card
     }
     try:
-        result = validate_spec(card, spec=None if card.get("conformsTo") else "model-card").to_dict()
-    except ValueError as e:  # a conformsTo naming a spec or version the validator does not know
-        result = {"valid": False, "issues": [{"severity": "error", "path": "conformsTo", "message": str(e)}]}
+        result = validate_spec(card, spec="model-card").to_dict()
+    except ValueError as e:  # a conformsTo naming a model-card version the validator does not know
+        result = {"spec": "model-card", "valid": False,
+                  "issues": [{"severity": "error", "path": "conformsTo", "message": str(e)}]}
     extras["model_card_valid"] = "true" if result["valid"] else "false"
     extras["model_card_validation"] = json.dumps(result, ensure_ascii=False)
     return extras

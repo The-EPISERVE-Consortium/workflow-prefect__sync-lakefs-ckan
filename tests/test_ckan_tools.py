@@ -130,6 +130,23 @@ def test_unknown_spec_version_is_an_issue():
     assert json.loads(extras["model_card_validation"])["issues"][0]["path"] == "conformsTo"
 
 
+def test_an_fdo_declaration_is_checked_against_the_model_card_spec():
+    example = files("episerve_specs") / "specs/fdo/examples/raw-dataset.json"
+    card = json.loads(example.read_text())
+    card["conformsTo"] = "https://api.episerve.zib.de/schemas/fdo/v1.json"
+    extras = ckan_tools.model_card_extras(card)
+    result = json.loads(extras["model_card_validation"])
+    assert extras["model_card_valid"] == "false"
+    assert result["spec"] == "model-card"
+    assert any(issue["path"] == "conformsTo" for issue in result["issues"])
+
+
+def test_linked_data_conforms_to_is_accepted_for_a_model_card():
+    card = _card()
+    card["conformsTo"] = {"@id": card["conformsTo"]}
+    assert ckan_tools.model_card_extras(card)["model_card_valid"] == "true"
+
+
 def test_new_model_gets_card_extras():
     card = _card()
     with patch("tools.ckan_tools.requests.get") as g, \

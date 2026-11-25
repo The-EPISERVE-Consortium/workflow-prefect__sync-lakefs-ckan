@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
+from episerve_specs import MODEL_CARD_SECTIONS
 from episerve_specs import validate as validate_spec
 
 from tools.github_tools import get_image_created
@@ -427,7 +428,6 @@ def touch_raw_dataset_modified_if_changed(
 # ── Dataset creation ───────────────────────────────────────────────────────────
 
 # Model card sections stored as CKAN extras (JSON text), named model_<section>.
-MODEL_CARD_SECTIONS = ("task", "parameters", "inputs", "outputs", "resources", "documentation")
 MODEL_CARD_EXTRAS = {f"model_{s}" for s in MODEL_CARD_SECTIONS} | {"model_card_valid", "model_card_validation"}
 
 

@@ -37,10 +37,20 @@ def _text(value) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _validation(card) -> dict:
-    """The validation result of a card, short enough to be stored as an extra."""
+def _record_issues(fdo) -> list[dict]:
+    """The issues of the object's metadata record (spec fdo), their paths marked with ``fdo:``."""
+    try:
+        issues = validate_spec(fdo, spec="fdo").to_dict()["issues"]
+    except ValueError as e:  # a conformsTo naming an fdo version the validator does not know
+        issues = [{"severity": "error", "path": "conformsTo", "message": str(e)}]
+    return [{**issue, "path": f"fdo: {issue['path']}"} for issue in issues]
+
+
+def _validation(card, fdo) -> dict:
+    """The validation result of a card and its FDO, short enough to be stored as an extra."""
     result = validate_spec(card, spec="pathogen-card").to_dict()
-    issues = result["issues"]
+    issues = _record_issues(fdo) + result["issues"]
+    result["valid"] = not any(issue["severity"] == "error" for issue in issues)
     # errors first, so that a long list of warnings does not hide them
     issues = sorted(issues, key=lambda issue: issue["severity"] != "error")
     result["issues"] = [{k: str(v)[:_MAX_MESSAGE] for k, v in issue.items()} for issue in issues[:_MAX_ISSUES]]
@@ -84,7 +94,7 @@ def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str) -> dict:
         "subtypes":       ",".join(_text(s.get("id")) for s in _list(document.get("subtypes")) if isinstance(s, dict)),
         "record_count":   str(len(records)),
         "parameters":     ",".join(sorted(covered - {""})),
-        "validation":     _validation(card),
+        "validation":     _validation(card, fdo),
     }
 
 

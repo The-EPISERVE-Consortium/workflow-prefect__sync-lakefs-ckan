@@ -218,3 +218,43 @@ def test_the_flow_logs_the_outcome():
     with patch.object(flow, "read_card", return_value={"qid": QID}), patch.object(flow, "sync_card", return_value="created"):
         flow._do_sync_pathogen_card(PATH, "pathogen-cards", log=logged.append)
     assert logged == [f"{QID}: created."]
+
+
+# ── the metadata record is checked too ────────────────────────────────────────
+
+def stored(meta):
+    return json.loads(extras(pc.package_fields(meta))["pathogen_card_validation"])
+
+
+def test_a_wrong_qid_makes_the_card_invalid(fdo, card):
+    for target in (fdo, fdo["kernel"], fdo["profile"]):
+        target["@id"] = "Q1796144224645"
+    fdo["kernel"]["primaryIdentifier"] = "Q1796144224645"
+    meta = metadata(fdo, card)
+    assert extras(pc.package_fields(meta))["pathogen_card_valid"] == "false"
+    issue = stored(meta)["issues"][0]
+    assert issue["severity"] == "error" and issue["path"] == "fdo: @id" and QID in issue["message"]
+
+
+def test_fdo_warnings_are_listed_and_keep_the_card_valid(fdo, card):
+    del fdo["profile"]["license"]
+    result = stored(metadata(fdo, card))
+    assert result["valid"] is True and result["spec"] == "pathogen-card"
+    assert [i["path"] for i in result["issues"]] == ["fdo: profile/license"]
+
+
+def test_errors_of_both_documents_come_first(fdo, card):
+    del fdo["profile"]["license"]
+    del fdo["provenance"]["prov:wasAttributedTo"]
+    del card["records"][0]["source"]
+    issues = stored(metadata(fdo, card))["issues"]
+    severities = [i["severity"] for i in issues]
+    assert severities == sorted(severities, key=lambda s: s != "error")
+    errors = [i["path"] for i in issues if i["severity"] == "error"]
+    assert "fdo: provenance" in errors and "records/0" in errors
+
+
+def test_an_fdo_naming_an_unknown_version_is_invalid(fdo, card):
+    fdo["conformsTo"] = "https://api.episerve.zib.de/schemas/fdo/v9.json"
+    result = stored(metadata(fdo, card))
+    assert result["valid"] is False and result["issues"][0]["path"].startswith("fdo:")

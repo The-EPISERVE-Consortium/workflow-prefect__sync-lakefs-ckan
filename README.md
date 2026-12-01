@@ -27,7 +27,14 @@ The model card follows the spec `model-card` v1 of [`episerve_specs`](https://gi
 **File:** `flow/sync_ckan_with_lakefs_benchmarks.py`  
 **Deployment:** `sync-ckan-with-lakefs-benchmarks` (hourly at :25, `BENCHMARKS_SYNC_CRON`)
 
-The API server stores input, reference, and `benchmark-definition.json` as one FDO object (own QID, `.fdo.json` sidecar) in the lakeFS repository `benchmarks`. The flow creates a CKAN dataset for each new object in the group `type-benchmark-data` (so the files are not offered as source datasets), with one resource per file and the extras `benchmark_id`, `source_qids`, `data_commit` and `access = open`. Component links are pinned to an immutable repository snapshot. Existing packages receive a missing or changed definition resource, described as the frozen specification and recovery metadata, without recreating their data resources or administrative views. Matching descriptor hashes retain their existing pinned URL, keeping repeated syncs idempotent. The group must exist in CKAN. Deploy only this flow with `python -c "import deploy"`-style code or by running `deploy.py` (which redeploys all four).
+The API server stores input, reference, and `benchmark-definition.json` as one FDO object (own QID, `.fdo.json` sidecar) in the lakeFS repository `benchmarks`. The flow creates a CKAN dataset for each new object in the group `type-benchmark-data` (so the files are not offered as source datasets), with one resource per file and the extras `benchmark_id`, `source_qids`, `data_commit` and `access = open`. Component links are pinned to an immutable repository snapshot. Existing packages receive a missing or changed definition resource, described as the frozen specification and recovery metadata, without recreating their data resources or administrative views. Matching descriptor hashes retain their existing pinned URL, keeping repeated syncs idempotent. The group must exist in CKAN. Deploy only this flow with `python -c "import deploy"`-style code or by running `deploy.py` (which redeploys all five).
+
+### `sync_ckan_with_lakefs_pathogencards` — pathogen cards
+
+**File:** `flow/sync_ckan_with_lakefs_pathogencards.py`  
+**Deployment:** `sync-ckan-with-lakefs-pathogen-cards` (hourly at :35, `PATHOGEN_CARDS_SYNC_CRON`)
+
+Cards are written by hand into the lakeFS repository `pathogen-cards` (`LAKEFS_PATHOGEN_CARDS_REPO`) as `components/pathogen-card.json` of an object whose FDO has `additionalType: pathogen-card`. The flow keeps one CKAN dataset per card in the group `type-pathogen-card`, with the card (linked at the commit it was read at) and `fdo.json` as resources. Unlike the other objects, cards are edited in place: the flow updates the entry when the checksum of the card or its FDO changes. A card that is not `published` carries `[draft]` in its title. Invalid cards are registered with `pathogen_card_valid = false`; the result of the validation is in `pathogen_card_validation`. Further extras: `card_status`, `card_version`, `species`, `ncbi_taxon`, `subtypes`, `parameters` (of the records that are not excluded), `record_count`. The group must exist in CKAN. Run it by hand with `./run_locally.sh --sync-pathogen-cards`.
 
 ### `sync_ckan_with_lakefs_dataprocessed` — processed datasets
 
@@ -44,12 +51,14 @@ flow/
   sync_ckan_with_lakefs_dataprocessed.py  # data-processed → CKAN
   sync_ckan_with_lakefs_benchmarks.py     # benchmarks → CKAN (group type-benchmark-data)
   sync_ckan_with_lakefs_models.py         # models (model cards) → lakeFS models + CKAN (group type-model)
+  sync_ckan_with_lakefs_pathogencards.py  # pathogen cards → CKAN (group type-pathogen-card)
 tools/
   ckan_tools.py      # CKAN API helpers
   lakefs_tools.py    # lakeFS listing and metadata reading
+  pathogen_cards.py  # reading pathogen cards and their CKAN entries
   sharding.py        # QID sharding logic
 tests/               # pytest unit tests
-deploy.py            # creates/updates the four Prefect deployments
+deploy.py            # creates/updates the five Prefect deployments
 Dockerfile           # python:3.12-slim image for the Prefect worker
 .github/workflows/   # build → push → deploy pipeline
 ```

@@ -9,15 +9,17 @@ import pytest
 
 import flow.sync_ckan_with_lakefs_pathogencards as flow
 from tools import pathogen_cards as pc
-
-QID = "Q1000000000001"
-COMMIT = "a" * 64
-PATH = f"10/00/00/{QID}/{QID}.fdo.json"
+from tools.sharding import shard_qid
 
 
 def example(spec, name):
     folder = resources.files(f"episerve_specs.specs.{spec}").joinpath("examples")
     return json.loads(folder.joinpath(name).read_text(encoding="utf-8"))
+
+
+QID = example("fdo", "pathogen-card.json")["@id"]   # derived from the example card's name
+COMMIT = "a" * 64
+PATH = f"{shard_qid(QID)}/{QID}.fdo.json"
 
 
 @pytest.fixture(autouse=True)

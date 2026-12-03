@@ -76,7 +76,8 @@ def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str) -> dict:
     document = _dict(card)
     header, pathogen = _dict(document.get("card")), _dict(document.get("pathogen"))
     records = [r for r in _list(document.get("records")) if isinstance(r, dict)]
-    covered = {_text(r.get("parameter")) for r in records if not r.get("excluded_reason")}
+    # parameters with a record in use (not excluded, not superseded by another record)
+    covered = {_text(r.get("parameter")) for r in records if not r.get("excluded_reason") and not r.get("superseded_by")}
     return {
         "qid":            fdo.get("@id", ""),
         "name":           profile.get("display_name", "") or profile.get("name", ""),

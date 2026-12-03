@@ -71,6 +71,21 @@ def test_package_describes_the_card(fdo, card):
     assert values["card_checksum"] == hashlib.sha256(json.dumps(card).encode()).hexdigest()
 
 
+def test_a_parameter_with_only_superseded_records_is_not_covered(fdo, card):
+    first = card["records"][0]
+    card["records"].append({**first, "id": "ev-0099", "parameter": "reproduction_number",
+                            "reproduction_type": "basic"})
+    card["records"][1]["superseded_by"] = "ev-0099"
+    values = extras(pc.package_fields(metadata(fdo, card)))
+    assert values["parameters"] == "incubation_period,reproduction_number"
+    card["records"][1]["superseded_by"] = None
+    card["records"][-1]["parameter"] = "latent_period"
+    card["records"][-1].pop("reproduction_type")
+    card["records"][0]["superseded_by"] = "ev-0099"     # invalid (another parameter), but still not covered
+    values = extras(pc.package_fields(metadata(fdo, card)))
+    assert values["parameters"] == "latent_period,reproduction_number"
+
+
 def test_a_draft_is_labelled_in_the_title(fdo, card):
     card["card"]["status"] = "draft"
     package = pc.package_fields(metadata(fdo, card))

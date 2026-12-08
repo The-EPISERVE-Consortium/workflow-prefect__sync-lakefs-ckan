@@ -108,7 +108,7 @@ def test_new_benchmark_definition_is_created_once_after_its_data_resources():
     assert reconcile.call_args.kwargs["package"] is pkg
 
 
-def _example(name="amelag-sars-cov-2-migrated.json") -> bytes:
+def _example(name="amelag-sars-cov-2.json") -> bytes:
     return resources.files("episerve_specs.specs.benchmark_definition").joinpath("examples", name).read_bytes()
 
 

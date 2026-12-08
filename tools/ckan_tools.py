@@ -799,7 +799,7 @@ def create_raw_dataset(
 def sync_benchmark_fdo(qid: str, fdo_bytes: bytes, *, package: dict | None = None) -> bool:
     """Keep the uploaded ``fdo.json`` of a benchmark package equal to its FDO record in lakeFS.
 
-    The record changes after finalization (an exported or migrated definition, ``conformsTo``). The upload is
+    The record can change after finalization (e.g. a rewritten definition). The upload is
     replaced in place (same resource, same views) when its ``hash`` is not the SHA-256 of the record; an upload
     from before the hash was kept is replaced once.
 

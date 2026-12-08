@@ -7,8 +7,10 @@ Definitions added to their FDO later are synchronized without recreating the pac
 from prefect import flow, task
 from prefect.logging import get_run_logger
 
-from tools.ckan_tools import _ckan_raw_dataset_exists, create_raw_dataset, sync_benchmark_definition
-from tools.lakefs_tools import get_raw_dataset_metadata, list_raw_datasets
+from tools.ckan_tools import (
+    _ckan_raw_dataset_exists, benchmark_definition_validation, create_raw_dataset, sync_benchmark_definition,
+)
+from tools.lakefs_tools import get_raw_dataset_metadata, list_raw_datasets, read_object
 
 GROUP = "type-benchmark-data"
 DATASET_TYPE = "benchmark-data"
@@ -23,6 +25,26 @@ def benchmark_extras(profile: dict) -> list:
         {"key": "data_commit",      "value": info.get("data_commit") or ""},
     ]
     return [e for e in extras if e["value"]]
+
+
+def _validate_definition(fdo_path: str, repo: str, metadata: dict, components: list, log=print) -> dict | None:
+    """Check the object's benchmark-definition.json against its spec, read at the same commit as the FDO.
+
+    Returns:
+        The validation result, or None when the object has no definition or it cannot be read.
+    """
+    if not metadata.get("commit") or not any(c["filename"] == "benchmark-definition.json" for c in components):
+        return None
+    path = f"{fdo_path.rsplit('/', 1)[0]}/components/benchmark-definition.json"
+    try:
+        validation = benchmark_definition_validation(read_object(repo, metadata["commit"], path))
+    except Exception as e:
+        log(f"{metadata['qid']}: definition not checked ({e})")
+        return None
+    if not validation["valid"]:
+        problems = "; ".join(i["message"] for i in validation["issues"] if i["severity"] == "error")
+        log(f"{metadata['qid']}: definition does not conform to its spec: {problems}")
+    return validation
 
 
 def _do_sync_benchmark_object(fdo_path: str, lakefs_benchmarks_repo: str, log=print) -> None:
@@ -47,8 +69,9 @@ def _do_sync_benchmark_object(fdo_path: str, lakefs_benchmarks_repo: str, log=pr
     for item in components:
         if item["filename"] == "benchmark-definition.json":
             item["sha256"] = definition.get("sha256", "")
+    validation = _validate_definition(fdo_path, lakefs_benchmarks_repo, metadata, components, log)
     if _ckan_raw_dataset_exists(qid):
-        changed = sync_benchmark_definition(qid, components)
+        changed = sync_benchmark_definition(qid, components, validation=validation)
         log(f"{qid}: definition {'updated' if changed else 'already synchronized'}.")
         return
     log(f"{qid}: syncing...")
@@ -66,7 +89,7 @@ def _do_sync_benchmark_object(fdo_path: str, lakefs_benchmarks_repo: str, log=pr
         dataset_type    = DATASET_TYPE,
         extra_extras    = benchmark_extras(metadata.get("profile", {})),
     )
-    sync_benchmark_definition(qid, components, package=pkg)
+    sync_benchmark_definition(qid, components, package=pkg, validation=validation)
     log(f"{qid}: done.")
 
 

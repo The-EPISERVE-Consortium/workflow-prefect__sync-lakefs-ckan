@@ -375,6 +375,20 @@ def list_raw_datasets(lakefs_processed_repo: str) -> list:
     ]
 
 
+def read_object(repo_name: str, ref: str, path: str, max_bytes: int = 4 * 1024 * 1024) -> bytes:
+    """Read one object of a repository at a commit (or branch).
+
+    Raises:
+        ValueError: The object is larger than ``max_bytes``.
+    """
+    repo = lakefs.Repository(repo_name, client=_lakefs_client())
+    with repo.ref(ref).object(path).reader() as f:
+        data = f.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"{path} exceeds {max_bytes} bytes")
+    return data
+
+
 def get_raw_dataset_metadata(fdo_path: str, lakefs_processed_repo: str, *, pin_components: bool = False) -> dict:
     """Read raw dataset FDO metadata.
 
@@ -428,4 +442,5 @@ def get_raw_dataset_metadata(fdo_path: str, lakefs_processed_repo: str, *, pin_c
         "components":          components,
         "fdo_bytes":           raw,
         "profile":             profile,
+        "commit":              commit,
     }

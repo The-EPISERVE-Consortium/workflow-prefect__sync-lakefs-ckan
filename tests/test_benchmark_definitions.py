@@ -1,6 +1,7 @@
 """Portable benchmark definitions are discoverable, pinned, and synchronized in place."""
 
 import json
+from importlib import resources
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -88,7 +89,7 @@ def test_existing_benchmark_is_reconciled_using_its_fdo_definition_checksum():
          patch.object(flow, "create_raw_dataset") as create:
         flow._do_sync_benchmark_object("path/Q123.fdo.json", "benchmarks", log=lambda *_: None)
     read.assert_called_once_with("path/Q123.fdo.json", "benchmarks", pin_components=True)
-    reconcile.assert_called_once_with("Q123", [COMPONENT])
+    reconcile.assert_called_once_with("Q123", [COMPONENT], validation=None)   # no pinned commit: not checked
     create.assert_not_called()
 
 
@@ -105,3 +106,82 @@ def test_new_benchmark_definition_is_created_once_after_its_data_resources():
         flow._do_sync_benchmark_object("path", "benchmarks", log=lambda *_: None)
     assert [component["filename"] for component in create.call_args.kwargs["components"]] == ["input.parquet"]
     assert reconcile.call_args.kwargs["package"] is pkg
+
+
+def _example(name="amelag-sars-cov-2-migrated.json") -> bytes:
+    return resources.files("episerve_specs.specs.benchmark_definition").joinpath("examples", name).read_bytes()
+
+
+def test_a_conforming_definition_is_valid():
+    result = ckan_tools.benchmark_definition_validation(_example())
+    assert result["valid"] and result["spec"] == "benchmark-definition" and result["issues"] == []
+
+
+def test_a_definition_without_conforms_to_or_not_json_is_invalid():
+    document = json.loads(_example())
+    del document["conformsTo"]
+    result = ckan_tools.benchmark_definition_validation(json.dumps(document).encode())
+    assert not result["valid"] and result["spec"] == "benchmark-definition"
+    assert not ckan_tools.benchmark_definition_validation(b"{not json")["valid"]
+
+
+def test_the_validation_is_stored_on_the_resource_and_only_patched_when_it_changes():
+    valid = ckan_tools.benchmark_definition_validation(_example())
+    with patch.object(ckan_tools, "_ckan_api", return_value={"id": "definition-id", "format": "JSON"}) as api:
+        ckan_tools.sync_benchmark_definition("Q123", [COMPONENT], package={"id": "p", "resources": []},
+                                             validation=valid)
+    created = api.call_args_list[0].args[1]
+    assert created["spec_valid"] == "true" and json.loads(created["spec_validation"]) == valid
+    current = {"id": "definition-id", **created}
+    with patch.object(ckan_tools, "_ckan_api") as api:
+        assert not ckan_tools.sync_benchmark_definition("Q123", [COMPONENT], package={"id": "p", "resources": [current]},
+                                                        validation=valid)
+        assert not ckan_tools.sync_benchmark_definition("Q123", [COMPONENT], package={"id": "p", "resources": [current]})
+    api.assert_not_called()
+    invalid = {**valid, "valid": False, "issues": [{"severity": "error", "path": "", "message": "x"}]}
+    with patch.object(ckan_tools, "_ckan_api") as api:
+        assert ckan_tools.sync_benchmark_definition("Q123", [COMPONENT], package={"id": "p", "resources": [current]},
+                                                    validation=invalid)
+    action, fields = api.call_args.args
+    assert action == "resource_patch" and fields["spec_valid"] == "false" and "url" not in fields
+
+
+def _metadata():
+    return {"qid": "Q123", "commit": COMMIT, "components": [{k: v for k, v in COMPONENT.items() if k != "sha256"}],
+            "profile": {"episerveBenchmark": {"files": {"definition": {"sha256": CHECKSUM}}}}}
+
+
+def test_the_flow_checks_the_definition_at_the_commit_of_its_fdo():
+    logs = []
+    with patch.object(flow, "get_raw_dataset_metadata", return_value=_metadata()), \
+         patch.object(flow, "read_object", return_value=_example()) as read, \
+         patch.object(flow, "_ckan_raw_dataset_exists", return_value=True), \
+         patch.object(flow, "sync_benchmark_definition", return_value=False) as reconcile:
+        flow._do_sync_benchmark_object("12/31/23/Q123/Q123.fdo.json", "benchmarks", log=logs.append)
+    read.assert_called_once_with("benchmarks", COMMIT, "12/31/23/Q123/components/benchmark-definition.json")
+    assert reconcile.call_args.kwargs["validation"]["valid"] is True
+    assert not any("does not conform" in line for line in logs)
+
+
+def test_the_flow_logs_a_definition_that_does_not_conform():
+    document = json.loads(_example())
+    del document["conformsTo"]
+    logs = []
+    with patch.object(flow, "get_raw_dataset_metadata", return_value=_metadata()), \
+         patch.object(flow, "read_object", return_value=json.dumps(document).encode()), \
+         patch.object(flow, "_ckan_raw_dataset_exists", return_value=True), \
+         patch.object(flow, "sync_benchmark_definition", return_value=True) as reconcile:
+        flow._do_sync_benchmark_object("12/31/23/Q123/Q123.fdo.json", "benchmarks", log=logs.append)
+    assert reconcile.call_args.kwargs["validation"]["valid"] is False
+    assert any("Q123: definition does not conform to its spec" in line for line in logs)
+
+
+def test_an_unreadable_definition_is_synchronized_without_a_check():
+    logs = []
+    with patch.object(flow, "get_raw_dataset_metadata", return_value=_metadata()), \
+         patch.object(flow, "read_object", side_effect=RuntimeError("lakeFS down")), \
+         patch.object(flow, "_ckan_raw_dataset_exists", return_value=True), \
+         patch.object(flow, "sync_benchmark_definition", return_value=False) as reconcile:
+        flow._do_sync_benchmark_object("12/31/23/Q123/Q123.fdo.json", "benchmarks", log=logs.append)
+    assert reconcile.call_args.kwargs["validation"] is None
+    assert any("definition not checked (lakeFS down)" in line for line in logs)

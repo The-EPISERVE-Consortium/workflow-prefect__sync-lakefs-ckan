@@ -795,13 +795,33 @@ def create_raw_dataset(
 
 
 
-def sync_benchmark_definition(qid: str, components: list[dict], *, package: dict | None = None) -> bool:
+def benchmark_definition_validation(data: bytes) -> dict:
+    """The result of checking a frozen benchmark definition against the benchmark-definition spec.
+
+    Args:
+        data: The bytes of ``benchmark-definition.json``.
+
+    Returns:
+        ``episerve_specs`` result as a dict: ``spec``, ``version``, ``valid``, ``validator``, ``issues``.
+    """
+    try:
+        document = json.loads(data)
+    except ValueError as e:
+        return {"spec": "benchmark-definition", "version": None, "valid": False,
+                "issues": [{"severity": "error", "path": "", "message": f"not JSON: {e}"}]}
+    return validate_spec(document, spec="benchmark-definition").to_dict()
+
+
+def sync_benchmark_definition(qid: str, components: list[dict], *, package: dict | None = None,
+                              validation: dict | None = None) -> bool:
     """Add or reconcile a frozen benchmark definition without changing other resources.
 
     Args:
         qid: Benchmark object's persistent identifier.
         components: FDO components with pinned URLs and optional SHA-256 checksums.
         package: Newly created package, or None to read the existing catalog entry.
+        validation: The definition checked against its spec (``benchmark_definition_validation``); stored on
+            the resource as ``spec_valid`` (``true``/``false``) and ``spec_validation`` (JSON). None: left as is.
 
     Returns:
         Whether a definition resource was created or updated.
@@ -824,6 +844,9 @@ def sync_benchmark_definition(qid: str, components: list[dict], *, package: dict
         "name": "benchmark-definition.json", "url": url, "format": "JSON", "hash": checksum,
         "description": "Benchmark definition — frozen specification, generated-file metadata, data-selection recipe, and recovery information.",
     }
+    if validation is not None:
+        wanted["spec_valid"] = "true" if validation.get("valid") else "false"
+        wanted["spec_validation"] = json.dumps(validation, ensure_ascii=False, sort_keys=True)
     current = next((item for item in pkg.get("resources", [])
                     if item.get("name") == wanted["name"]
                     or urlparse(item.get("url", "")).path == urlparse(url).path), None)

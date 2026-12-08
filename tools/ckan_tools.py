@@ -1,5 +1,6 @@
 """CKAN helper functions and dataset creation utilities."""
 
+import hashlib
 import json
 import os
 import re
@@ -793,6 +794,48 @@ def create_raw_dataset(
 
     return pkg
 
+
+
+def sync_benchmark_fdo(qid: str, fdo_bytes: bytes, *, package: dict | None = None) -> bool:
+    """Keep the uploaded ``fdo.json`` of a benchmark package equal to its FDO record in lakeFS.
+
+    The record changes after finalization (an exported or migrated definition, ``conformsTo``). The upload is
+    replaced in place (same resource, same views) when its ``hash`` is not the SHA-256 of the record; an upload
+    from before the hash was kept is replaced once.
+
+    Args:
+        qid: Benchmark object's persistent identifier.
+        fdo_bytes: The ``.fdo.json`` read from lakeFS.
+        package: The catalog entry, or None to read it.
+
+    Returns:
+        Whether the resource was created or replaced.
+
+    Raises:
+        RuntimeError: The package is unavailable or CKAN refuses the upload.
+    """
+    checksum = hashlib.sha256(fdo_bytes).hexdigest()
+    pkg = package if package is not None else _ckan_fetch_raw_dataset(qid)
+    if pkg is None:
+        raise RuntimeError(f"Benchmark {qid} does not exist in CKAN")
+    current = next((item for item in pkg.get("resources", []) if item.get("name") == "fdo.json"), None)
+    if current is not None and current.get("hash") == checksum:
+        return False
+    action, fields = ("resource_patch", {"id": current["id"]}) if current is not None else (
+        "resource_create", {"package_id": pkg["id"], "name": "fdo.json", "format": "JSON",
+                            "description": "FDO metadata"})
+    r = requests.post(
+        f"{_ckan_url()}/api/3/action/{action}",
+        headers=_ckan_headers(),
+        data={**fields, "hash": checksum},
+        files={"upload": ("fdo.json", fdo_bytes, "application/json")},
+    )
+    body = _parse_json(r, f"{action} (fdo.json)")
+    if not body["success"]:
+        raise RuntimeError(f"CKAN {action} (fdo.json) failed: {body['error']}")
+    if current is None:
+        _ckan_add_preview_view(body["result"])
+    return True
 
 
 def benchmark_definition_validation(data: bytes) -> dict:

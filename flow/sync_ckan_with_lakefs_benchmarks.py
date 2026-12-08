@@ -9,6 +9,7 @@ from prefect.logging import get_run_logger
 
 from tools.ckan_tools import (
     _ckan_raw_dataset_exists, benchmark_definition_validation, create_raw_dataset, sync_benchmark_definition,
+    sync_benchmark_fdo,
 )
 from tools.lakefs_tools import get_raw_dataset_metadata, list_raw_datasets, read_object
 
@@ -73,6 +74,9 @@ def _do_sync_benchmark_object(fdo_path: str, lakefs_benchmarks_repo: str, log=pr
     if _ckan_raw_dataset_exists(qid):
         changed = sync_benchmark_definition(qid, components, validation=validation)
         log(f"{qid}: definition {'updated' if changed else 'already synchronized'}.")
+        if metadata.get("fdo_bytes"):
+            record = sync_benchmark_fdo(qid, metadata["fdo_bytes"])
+            log(f"{qid}: fdo.json {'updated' if record else 'already synchronized'}.")
         return
     log(f"{qid}: syncing...")
     pkg = create_raw_dataset(

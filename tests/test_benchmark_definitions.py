@@ -185,3 +185,66 @@ def test_an_unreadable_definition_is_synchronized_without_a_check():
         flow._do_sync_benchmark_object("12/31/23/Q123/Q123.fdo.json", "benchmarks", log=logs.append)
     assert reconcile.call_args.kwargs["validation"] is None
     assert any("definition not checked (lakeFS down)" in line for line in logs)
+
+
+FDO_BYTES = b'{"@id": "Q123", "conformsTo": "https://api.episerve.zib.de/schemas/fdo/v1.json"}'
+
+
+def _posted(ok=True):
+    response = MagicMock()
+    response.json.return_value = {"success": ok, "result": {"id": "fdo-id", "format": "JSON"}, "error": "no"}
+    return response
+
+
+def test_an_unchanged_fdo_record_is_not_uploaded_again():
+    import hashlib
+    pkg = {"id": "p", "resources": [{"id": "fdo-id", "name": "fdo.json", "hash": hashlib.sha256(FDO_BYTES).hexdigest()}]}
+    with patch.object(ckan_tools.requests, "post") as post:
+        assert not ckan_tools.sync_benchmark_fdo("Q123", FDO_BYTES, package=pkg)
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("old_hash", ["", "c" * 64])
+def test_a_changed_or_unhashed_fdo_record_replaces_the_upload_in_place(monkeypatch, old_hash):
+    import hashlib
+    monkeypatch.setenv("CKAN_HOST", "https://ckan.test")
+    monkeypatch.setenv("CKAN_API_TOKEN", "t")
+    pkg = {"id": "p", "resources": [{"id": "fdo-id", "name": "fdo.json", "hash": old_hash}]}
+    with patch.object(ckan_tools.requests, "post", return_value=_posted()) as post, \
+         patch.object(ckan_tools, "_ckan_add_preview_view") as view:
+        assert ckan_tools.sync_benchmark_fdo("Q123", FDO_BYTES, package=pkg)
+    url = post.call_args.args[0]
+    assert url == "https://ckan.test/api/3/action/resource_patch"
+    assert post.call_args.kwargs["data"] == {"id": "fdo-id", "hash": hashlib.sha256(FDO_BYTES).hexdigest()}
+    assert post.call_args.kwargs["files"]["upload"][1] == FDO_BYTES
+    view.assert_not_called()                                    # the resource and its views are kept
+
+
+def test_a_missing_fdo_record_is_uploaded_with_its_hash(monkeypatch):
+    monkeypatch.setenv("CKAN_HOST", "https://ckan.test")
+    monkeypatch.setenv("CKAN_API_TOKEN", "t")
+    with patch.object(ckan_tools.requests, "post", return_value=_posted()) as post, \
+         patch.object(ckan_tools, "_ckan_add_preview_view") as view:
+        assert ckan_tools.sync_benchmark_fdo("Q123", FDO_BYTES, package={"id": "p", "resources": []})
+    assert post.call_args.args[0].endswith("/resource_create")
+    assert post.call_args.kwargs["data"]["package_id"] == "p" and post.call_args.kwargs["data"]["name"] == "fdo.json"
+    view.assert_called_once()
+
+
+def test_a_refused_fdo_upload_raises(monkeypatch):
+    monkeypatch.setenv("CKAN_HOST", "https://ckan.test")
+    monkeypatch.setenv("CKAN_API_TOKEN", "t")
+    with patch.object(ckan_tools.requests, "post", return_value=_posted(ok=False)), pytest.raises(RuntimeError):
+        ckan_tools.sync_benchmark_fdo("Q123", FDO_BYTES, package={"id": "p", "resources": []})
+
+
+def test_the_flow_keeps_the_fdo_record_of_an_existing_benchmark_current():
+    logs = []
+    with patch.object(flow, "get_raw_dataset_metadata", return_value={**_metadata(), "fdo_bytes": FDO_BYTES}), \
+         patch.object(flow, "read_object", return_value=_example()), \
+         patch.object(flow, "_ckan_raw_dataset_exists", return_value=True), \
+         patch.object(flow, "sync_benchmark_definition", return_value=False), \
+         patch.object(flow, "sync_benchmark_fdo", return_value=True) as record:
+        flow._do_sync_benchmark_object("12/31/23/Q123/Q123.fdo.json", "benchmarks", log=logs.append)
+    record.assert_called_once_with("Q123", FDO_BYTES)
+    assert "Q123: fdo.json updated." in logs

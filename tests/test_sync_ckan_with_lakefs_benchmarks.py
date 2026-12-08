@@ -43,8 +43,10 @@ def test_a_new_object_is_created_in_its_own_group_and_stays_open():
 def test_an_object_that_is_already_in_ckan_or_unreadable_is_skipped():
     with patch.object(m, "get_raw_dataset_metadata", return_value=_META), \
          patch.object(m, "_ckan_raw_dataset_exists", return_value=True), \
+         patch.object(m, "sync_benchmark_fdo", return_value=False) as record, \
          patch.object(m, "create_raw_dataset") as create:
         m._do_sync_benchmark_object("p", "benchmarks", log=lambda *_: None)
+    record.assert_called_once_with("Q1791000000001", b"{}")   # an existing package only gets its fdo.json kept current
     with patch.object(m, "get_raw_dataset_metadata", side_effect=ValueError("bad")), \
          patch.object(m, "create_raw_dataset") as create2:
         m._do_sync_benchmark_object("p", "benchmarks", log=lambda *_: None)

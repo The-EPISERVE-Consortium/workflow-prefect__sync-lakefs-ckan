@@ -22,13 +22,14 @@ fi
 source .venv/bin/activate
 
 if [[ $# -eq 0 ]]; then
-  echo "Usage: run_locally.sh --sync-model-runs|--sync-data|--sync-models|--sync-pathogen-cards|--sync-all|--register-model <image> [<image> ...] [--force-recreate] [--update]"
+  echo "Usage: run_locally.sh --sync-model-runs|--sync-data|--sync-models|--sync-pathogen-cards|--sync-scenario-cards|--sync-all|--register-model <image> [<image> ...] [--force-recreate] [--update]"
   echo ""
   echo "  --sync-model-runs   Sync model-runs lakeFS repo → CKAN (also writes model FDOs to lakeFS models repo)"
   echo "  --sync-data         Sync data-processed lakeFS repo → CKAN"
   echo "  --sync-models       Sync all model FDOs from lakeFS models repo → CKAN"
   echo "  --sync-pathogen-cards  Sync pathogen-cards lakeFS repo → CKAN (creates and updates entries)"
-  echo "  --sync-all          Run --sync-data, --sync-models, --sync-model-runs and --sync-pathogen-cards"
+  echo "  --sync-scenario-cards  Sync scenario-cards lakeFS repo → CKAN (creates and updates entries)"
+  echo "  --sync-all          Run --sync-data, --sync-models, --sync-model-runs, --sync-pathogen-cards and --sync-scenario-cards"
   echo "  --register-model    Write FDO to lakeFS models repo and register in CKAN for one or more docker image URIs"
   echo "  --force-recreate    Overwrite items that already exist in CKAN / lakeFS"
   echo "  --update            Patch changed fields for datasets already in CKAN (mutually exclusive with --force-recreate)"
@@ -48,6 +49,7 @@ DO_SYNC_MODELS=false
 DO_SYNC_MODEL_RUNS=false
 DO_REGISTER_MODEL=false
 DO_SYNC_PATHOGEN_CARDS=false
+DO_SYNC_SCENARIO_CARDS=false
 IMAGES=()
 
 for arg in "$@"; do
@@ -58,7 +60,8 @@ for arg in "$@"; do
     --sync-models)     DO_SYNC_MODELS=true ;;
     --sync-model-runs) DO_SYNC_MODEL_RUNS=true ;;
     --sync-pathogen-cards) DO_SYNC_PATHOGEN_CARDS=true ;;
-    --sync-all)        DO_SYNC_DATA=true; DO_SYNC_MODELS=true; DO_SYNC_MODEL_RUNS=true; DO_SYNC_PATHOGEN_CARDS=true ;;
+    --sync-scenario-cards) DO_SYNC_SCENARIO_CARDS=true ;;
+    --sync-all)        DO_SYNC_DATA=true; DO_SYNC_MODELS=true; DO_SYNC_MODEL_RUNS=true; DO_SYNC_PATHOGEN_CARDS=true; DO_SYNC_SCENARIO_CARDS=true ;;
     --register-model)  DO_REGISTER_MODEL=true ;;
     *)
       if [[ "$DO_REGISTER_MODEL" == "true" ]]; then
@@ -75,8 +78,8 @@ if [[ "$FORCE" == "True" && "$UPDATE" == "True" ]]; then
   exit 1
 fi
 
-if [[ "$DO_SYNC_DATA" == "false" && "$DO_SYNC_MODELS" == "false" && "$DO_SYNC_MODEL_RUNS" == "false" && "$DO_REGISTER_MODEL" == "false" && "$DO_SYNC_PATHOGEN_CARDS" == "false" ]]; then
-  echo "Error: one of --sync-model-runs, --sync-data, --sync-models, --sync-pathogen-cards, --sync-all, or --register-model is required"
+if [[ "$DO_SYNC_DATA" == "false" && "$DO_SYNC_MODELS" == "false" && "$DO_SYNC_MODEL_RUNS" == "false" && "$DO_REGISTER_MODEL" == "false" && "$DO_SYNC_PATHOGEN_CARDS" == "false" && "$DO_SYNC_SCENARIO_CARDS" == "false" ]]; then
+  echo "Error: one of --sync-model-runs, --sync-data, --sync-models, --sync-pathogen-cards, --sync-scenario-cards, --sync-all, or --register-model is required"
   exit 1
 fi
 
@@ -165,5 +168,18 @@ from flow.sync_ckan_with_lakefs_pathogencards import _do_sync_pathogen_card
 repo = os.environ.get('LAKEFS_PATHOGEN_CARDS_REPO', 'pathogen-cards')
 for fdo_path in list_raw_datasets(repo):
     _do_sync_pathogen_card(fdo_path, repo)
+"
+fi
+
+if [[ "$DO_SYNC_SCENARIO_CARDS" == "true" ]]; then
+python -c "
+import os
+from tools.lakefs_tools import list_raw_datasets
+from flow.sync_ckan_with_lakefs_scenariocards import _do_sync_scenario_card
+
+repo = os.environ.get('LAKEFS_SCENARIO_CARDS_REPO', 'scenario-cards')
+pathogen_repo = os.environ.get('LAKEFS_PATHOGEN_CARDS_REPO', 'pathogen-cards')
+for fdo_path in list_raw_datasets(repo):
+    _do_sync_scenario_card(fdo_path, repo, pathogen_repo)
 "
 fi

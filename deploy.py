@@ -18,6 +18,7 @@ from flow.sync_ckan_with_lakefs_dataprocessed import sync_ckan_with_lakefs_datap
 from flow.sync_ckan_with_lakefs_benchmarks import sync_ckan_with_lakefs_benchmarks
 from flow.sync_ckan_with_lakefs_models import sync_ckan_with_lakefs_models
 from flow.sync_ckan_with_lakefs_pathogencards import sync_ckan_with_lakefs_pathogencards
+from flow.sync_ckan_with_lakefs_scenariocards import sync_ckan_with_lakefs_scenariocards
 
 GITHUB_REPO_URL = "https://github.com/The-EPISERVE-Consortium/workflow-prefect__sync-lakefs-ckan"
 DOCKER_IMAGE    = "ghcr.io/the-episerve-consortium/sync-ckan-with-lakefs:latest"
@@ -104,4 +105,21 @@ if __name__ == "__main__":
             "lakefs_pathogen_cards_repo": os.getenv("LAKEFS_PATHOGEN_CARDS_REPO", "pathogen-cards"),
         },
         cron=os.getenv("PATHOGEN_CARDS_SYNC_CRON", "35 * * * *"),
+    )
+
+    sync_ckan_with_lakefs_scenariocards.from_source(
+        source=source,
+        entrypoint="flow/sync_ckan_with_lakefs_scenariocards.py:sync_ckan_with_lakefs_scenariocards",
+    ).deploy(
+        name=os.getenv("DEPLOYMENT_NAME_SCENARIO_CARDS", "sync-ckan-with-lakefs-scenario-cards"),
+        work_pool_name=WORK_POOL_NAME,
+        job_variables={
+            "image": DOCKER_IMAGE,
+            "image_pull_policy": "Always",
+        },
+        parameters={
+            "lakefs_scenario_cards_repo": os.getenv("LAKEFS_SCENARIO_CARDS_REPO", "scenario-cards"),
+            "lakefs_pathogen_cards_repo": os.getenv("LAKEFS_PATHOGEN_CARDS_REPO", "pathogen-cards"),
+        },
+        cron=os.getenv("SCENARIO_CARDS_SYNC_CRON", "40 * * * *"),
     )

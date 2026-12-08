@@ -29,7 +29,7 @@ The model card follows the spec `model-card` v1 of [`episerve_specs`](https://gi
 **File:** `flow/sync_ckan_with_lakefs_benchmarks.py`  
 **Deployment:** `sync-ckan-with-lakefs-benchmarks` (hourly at :25, `BENCHMARKS_SYNC_CRON`)
 
-The API server stores input, reference, and `benchmark-definition.json` as one FDO object (own QID, `.fdo.json` sidecar) in the lakeFS repository `benchmarks`. The flow creates a CKAN dataset for each new object in the group `type-benchmark-data` (so the files are not offered as source datasets), with one resource per file and the extras `benchmark_id`, `source_qids`, `data_commit` and `access = open`. Component links are pinned to an immutable repository snapshot. Existing packages receive a missing or changed definition resource, described as the frozen specification and recovery metadata, without recreating their data resources or administrative views. Matching descriptor hashes retain their existing pinned URL, keeping repeated syncs idempotent. Each definition is checked against the [`benchmark-definition` spec](https://github.com/The-EPISERVE-Consortium/episerve_specs/blob/main/src/episerve_specs/specs/benchmark_definition/README.md), read at the same commit as the FDO; the result is stored on the definition resource as `spec_valid` (`true`/`false`) and `spec_validation` (the validator's JSON result), and a definition that does not conform is logged. The uploaded `fdo.json` of an existing package is kept equal to the FDO record in lakeFS: it carries the record's SHA-256 as `hash` and is replaced in place when the record changes (e.g. a rewritten definition). The group must exist in CKAN. Deploy only this flow with `python -c "import deploy"`-style code or by running `deploy.py` (which redeploys all five).
+The API server stores input, reference, and `benchmark-definition.json` as one FDO object (own QID, `.fdo.json` sidecar) in the lakeFS repository `benchmarks`. The flow creates a CKAN dataset for each new object in the group `type-benchmark-data` (so the files are not offered as source datasets), with one resource per file and the extras `benchmark_id`, `source_qids`, `data_commit` and `access = open`. Component links are pinned to an immutable repository snapshot. Existing packages receive a missing or changed definition resource, described as the frozen specification and recovery metadata, without recreating their data resources or administrative views. Matching descriptor hashes retain their existing pinned URL, keeping repeated syncs idempotent. Each definition is checked against the [`benchmark-definition` spec](https://github.com/The-EPISERVE-Consortium/episerve_specs/blob/main/src/episerve_specs/specs/benchmark_definition/README.md), read at the same commit as the FDO; the result is stored on the definition resource as `spec_valid` (`true`/`false`) and `spec_validation` (the validator's JSON result), and a definition that does not conform is logged. The uploaded `fdo.json` of an existing package is kept equal to the FDO record in lakeFS: it carries the record's SHA-256 as `hash` and is replaced in place when the record changes (e.g. a rewritten definition). The group must exist in CKAN. Deploy only this flow with `python -c "import deploy"`-style code or by running `deploy.py` (which redeploys all six).
 
 ### `sync_ckan_with_lakefs_pathogencards` — pathogen cards
 
@@ -37,6 +37,13 @@ The API server stores input, reference, and `benchmark-definition.json` as one F
 **Deployment:** `sync-ckan-with-lakefs-pathogen-cards` (hourly at :35, `PATHOGEN_CARDS_SYNC_CRON`)
 
 Cards are written by hand into the lakeFS repository `pathogen-cards` (`LAKEFS_PATHOGEN_CARDS_REPO`) as `components/pathogen-card.json` of an object whose FDO has `additionalType: pathogen-card`. The flow keeps one CKAN dataset per card in the group `type-pathogen-card`, with the card (linked at the commit it was read at) and `fdo.json` as resources. Unlike the other objects, cards are edited in place: the flow updates the entry when the checksum of the card or its FDO changes. A card that is not `published` carries `[draft]` in its title. Both the card (spec `pathogen-card`) and its FDO (spec `fdo`, which includes that the QID is derived from the card's name) are validated. Invalid cards are registered with `pathogen_card_valid = false`; the result of the validation is in `pathogen_card_validation`, with the paths of FDO issues starting with `fdo:`. Further extras: `card_status`, `card_version`, `species`, `ncbi_taxon`, `subtypes`, `parameters` (of the records that are not excluded), `record_count`. The group must exist in CKAN. Run it by hand with `./run_locally.sh --sync-pathogen-cards`.
+
+### `sync_ckan_with_lakefs_scenariocards` — scenario cards
+
+**File:** `flow/sync_ckan_with_lakefs_scenariocards.py`  
+**Deployment:** `sync-ckan-with-lakefs-scenario-cards` (hourly at :40, `SCENARIO_CARDS_SYNC_CRON`)
+
+Scenario cards are written by hand into the lakeFS repository `scenario-cards` (`LAKEFS_SCENARIO_CARDS_REPO`) as `components/scenario-card.json` of an object whose FDO has `additionalType: scenario-card` and `profile.name` `scenario-card-<scenario.id>`. The flow works like the pathogen cards flow: one CKAN dataset per card in the group `type-scenario-card`, with the card (linked at the commit it was read at) and `fdo.json` as resources, updated when a checksum changes, `[draft]` in the title of a card that is not `published`. Validated are the card (spec `scenario-card`), its FDO (spec `fdo`), that `profile.name` matches the scenario's id, and the pathogen card the scenario pins: it is read from `pathogen-cards` (`LAKEFS_PATHOGEN_CARDS_REPO`) at the pinned commit, its SHA-256 must match, and the records the scenario names must exist, be about the right parameter and fit the scenario's subtype. The result is in `scenario_card_valid` and `scenario_card_validation`. Further extras: `card_status`, `card_version`, `scenario_id`, `start_date`, `data_cutoff`, `purpose`, `location` (`scheme:code`), `pathogen`, `pathogen_card_qid`, `pathogen_card_commit`, `subtype`, `parameters`, `population`, `age_groups` (their number), `initial_states`. The group must exist in CKAN. Run it by hand with `./run_locally.sh --sync-scenario-cards`.
 
 ### `sync_ckan_with_lakefs_dataprocessed` — processed datasets
 
@@ -54,13 +61,15 @@ flow/
   sync_ckan_with_lakefs_benchmarks.py     # benchmarks → CKAN (group type-benchmark-data)
   sync_ckan_with_lakefs_models.py         # models (model cards) → lakeFS models + CKAN (group type-model)
   sync_ckan_with_lakefs_pathogencards.py  # pathogen cards → CKAN (group type-pathogen-card)
+  sync_ckan_with_lakefs_scenariocards.py  # scenario cards → CKAN (group type-scenario-card)
 tools/
   ckan_tools.py      # CKAN API helpers
   lakefs_tools.py    # lakeFS listing and metadata reading
   pathogen_cards.py  # reading pathogen cards and their CKAN entries
+  scenario_cards.py  # reading scenario cards, checking their pinned pathogen card, and their CKAN entries
   sharding.py        # QID sharding logic
 tests/               # pytest unit tests
-deploy.py            # creates/updates the five Prefect deployments
+deploy.py            # creates/updates the six Prefect deployments
 Dockerfile           # python:3.12-slim image for the Prefect worker
 .github/workflows/   # build → push → deploy pipeline
 ```

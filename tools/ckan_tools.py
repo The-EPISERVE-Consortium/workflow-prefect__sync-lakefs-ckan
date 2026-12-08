@@ -455,6 +455,14 @@ def model_card_extras(card: dict | None) -> dict:
     return extras
 
 
+def missing_card_extras() -> dict:
+    """The CKAN extras of a model whose record has no card (a placeholder): not valid, and why."""
+    result = {"spec": "model-card", "valid": False,
+              "issues": [{"severity": "error", "path": "",
+                          "message": "the model has no model card (fdo.json in its repository)"}]}
+    return {"model_card_valid": "false", "model_card_validation": json.dumps(result, ensure_ascii=False)}
+
+
 def _create_model_once(payload: dict) -> tuple[dict, bool]:
     """Create a model package, accepting a verified concurrent creation.
 
@@ -508,6 +516,8 @@ def create_model(
     model_card: dict | None = None,
     force_recreate: bool = False,
     created: str = "",
+    model_card_bytes: bytes | None = None,
+    model_card_missing: bool = False,
 ) -> dict:
     """
     Create a model descriptor dataset in CKAN.
@@ -524,8 +534,11 @@ def create_model(
     ``created``: CKAN's own metadata_created is the time the entry was created
     and changes when it is recreated. ``docker_image_created`` (the image's build time)
     is updated on every sync, since a rebuilt image keeps its tag.
+    The resources ``<QID>.fdo.json`` (the record) and ``model-card.json`` (the card file,
+    when given) are kept equal to lakeFS on every sync. ``model_card_missing`` marks a
+    model whose record has no card: its card extras say so (see missing_card_extras).
     """
-    card_extras = model_card_extras(model_card)
+    card_extras = missing_card_extras() if model_card is None and model_card_missing else model_card_extras(model_card)
     slug = model_qid.lower()
     r = requests.get(f"{_ckan_url()}/api/3/action/package_show?id={slug}")
     body = _parse_json(r, "package_show")
@@ -545,7 +558,7 @@ def create_model(
                 patch["url"] = git_repo
             current = {e["key"]: e["value"] for e in pkg.get("extras", [])}
             desired = dict(current)
-            if model_card is not None:
+            if model_card is not None or model_card_missing:
                 desired = {k: v for k, v in desired.items() if k not in MODEL_CARD_EXTRAS} | card_extras
             if created:
                 desired["created"] = created
@@ -556,6 +569,7 @@ def create_model(
             if patch:
                 patch["id"] = slug
                 pkg = _ckan_api("package_patch", patch)
+            _sync_model_files(pkg, model_qid, fdo_bytes, model_card_bytes)
             return pkg
         _ckan_api("package_delete", {"id": slug})
 
@@ -588,12 +602,19 @@ def create_model(
     })
     if not created_here:
         return pkg
-    if fdo_bytes and model_qid:
-        _ckan_upload_resource(pkg["id"], f"{model_qid}.fdo.json", fdo_bytes, "FDO metadata")
+    _sync_model_files(pkg, model_qid, fdo_bytes, model_card_bytes)
     return pkg
 
 
-def ensure_model(model_name: str, docker_image: str = "", docker_tag: str = "", model_qid: str = "", fdo_bytes: bytes = b"", description: str = "", git_repo: str = "", model_card: dict | None = None, force_recreate: bool = False) -> dict:
+def _sync_model_files(pkg: dict, model_qid: str, fdo_bytes: bytes, card_bytes: bytes | None) -> None:
+    """Upload or refresh a model's record and card file in its catalog entry."""
+    if fdo_bytes and model_qid:
+        sync_json_upload(pkg, f"{model_qid}.fdo.json", fdo_bytes, "FDO metadata")
+    if card_bytes:
+        sync_json_upload(pkg, "model-card.json", card_bytes, "Model card (model-card spec)")
+
+
+def ensure_model(model_name: str, docker_image: str = "", docker_tag: str = "", model_qid: str = "", fdo_bytes: bytes = b"", description: str = "", git_repo: str = "", model_card: dict | None = None, force_recreate: bool = False, model_card_bytes: bytes | None = None, model_card_missing: bool = False) -> dict:
     """
     Ensure a model descriptor exists in CKAN, creating a placeholder if not.
     When description/git_repo are provided they are used; otherwise a placeholder
@@ -615,6 +636,8 @@ def ensure_model(model_name: str, docker_image: str = "", docker_tag: str = "", 
         lead_researcher       = "",
         model_card            = model_card,
         force_recreate        = force_recreate,
+        model_card_bytes      = model_card_bytes,
+        model_card_missing    = model_card_missing,
     )
 
 
@@ -814,25 +837,40 @@ def sync_benchmark_fdo(qid: str, fdo_bytes: bytes, *, package: dict | None = Non
     Raises:
         RuntimeError: The package is unavailable or CKAN refuses the upload.
     """
-    checksum = hashlib.sha256(fdo_bytes).hexdigest()
     pkg = package if package is not None else _ckan_fetch_raw_dataset(qid)
     if pkg is None:
         raise RuntimeError(f"Benchmark {qid} does not exist in CKAN")
-    current = next((item for item in pkg.get("resources", []) if item.get("name") == "fdo.json"), None)
+    return sync_json_upload(pkg, "fdo.json", fdo_bytes, "FDO metadata")
+
+
+def sync_json_upload(pkg: dict, name: str, content: bytes, description: str) -> bool:
+    """Keep the uploaded JSON resource ``name`` of a package equal to ``content``.
+
+    The resource is created when missing, and replaced in place (same resource, same views) when its
+    ``hash`` is not the SHA-256 of ``content``; an upload from before the hash was kept is replaced once.
+
+    Returns:
+        Whether the resource was created or replaced.
+
+    Raises:
+        RuntimeError: CKAN refuses the upload.
+    """
+    checksum = hashlib.sha256(content).hexdigest()
+    current = next((item for item in pkg.get("resources", []) if item.get("name") == name), None)
     if current is not None and current.get("hash") == checksum:
         return False
     action, fields = ("resource_patch", {"id": current["id"]}) if current is not None else (
-        "resource_create", {"package_id": pkg["id"], "name": "fdo.json", "format": "JSON",
-                            "description": "FDO metadata"})
+        "resource_create", {"package_id": pkg["id"], "name": name, "format": "JSON",
+                            "description": description})
     r = requests.post(
         f"{_ckan_url()}/api/3/action/{action}",
         headers=_ckan_headers(),
         data={**fields, "hash": checksum},
-        files={"upload": ("fdo.json", fdo_bytes, "application/json")},
+        files={"upload": (name, content, "application/json")},
     )
-    body = _parse_json(r, f"{action} (fdo.json)")
+    body = _parse_json(r, f"{action} ({name})")
     if not body["success"]:
-        raise RuntimeError(f"CKAN {action} (fdo.json) failed: {body['error']}")
+        raise RuntimeError(f"CKAN {action} ({name}) failed: {body['error']}")
     if current is None:
         _ckan_add_preview_view(body["result"])
     return True

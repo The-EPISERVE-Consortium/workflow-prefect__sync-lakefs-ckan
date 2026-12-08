@@ -214,6 +214,24 @@ class TestCreateModel:
         assert result == patched
 
 
+CARD = {"@type": "SoftwareApplication", "name": "ct-seg", "episerve:task": {"type": "forecast"}}
+
+
+def test_an_unreadable_card_leaves_the_card_extras_alone():
+    metadata = {"model_name": "ct-seg", "model_image": "ghcr.io/example/ct-seg", "docker_tag": "2.1.0",
+                "qid": "Q1748526042817"}
+    with patch.object(m, "_ckan_run_exists", return_value=False), \
+         patch.object(m, "get_run_metadata", return_value=metadata), \
+         patch.object(m, "ensure_model_fdo", return_value=("Q0000000000001", b'{"profile": {"episerve:task": {}}}')), \
+         patch.object(m, "get_model_metadata", side_effect=RuntimeError("lakeFS down")), \
+         patch.object(m, "ensure_model") as mock_ensure, \
+         patch.object(m, "create_model_run"):
+        m._do_sync_run("run-001", "model-runs")
+    assert mock_ensure.call_args.kwargs["model_card"] is None
+    assert mock_ensure.call_args.kwargs["model_card_bytes"] is None
+    assert mock_ensure.call_args.kwargs["model_card_missing"] is False     # unknown, not missing
+
+
 # ── ensure_model ──────────────────────────────────────────────────────────────
 
 class TestEnsureModel:
@@ -447,6 +465,8 @@ class TestSyncRun:
         with patch.object(m, "_ckan_run_exists", return_value=False), \
              patch.object(m, "get_run_metadata", return_value=metadata), \
              patch.object(m, "ensure_model_fdo", return_value=(fake_model_qid, fake_fdo_bytes)) as mock_fdo, \
+             patch.object(m, "get_model_metadata",
+                          return_value={"model_card": CARD, "model_card_bytes": b"card"}) as mock_meta, \
              patch.object(m, "ensure_model") as mock_ensure, \
              patch.object(m, "create_model_run") as mock_create:
             m._do_sync_run("run-001", "model-runs")
@@ -463,8 +483,10 @@ class TestSyncRun:
         mock_ensure.assert_called_once_with(
             model_name="ct-seg", docker_image="ghcr.io/example/ct-seg",
             docker_tag="2.1.0", model_qid=fake_model_qid, fdo_bytes=fake_fdo_bytes,
-            description="", git_repo="", model_card=None, force_recreate=False,
+            description="", git_repo="", model_card=CARD, model_card_bytes=b"card", model_card_missing=False, force_recreate=False,
         )
+        # the card is the record's component, read from lakeFS, never the record's profile
+        mock_meta.assert_called_once_with(fake_model_qid, "models")
         mock_create.assert_called_once_with(
             model_name       = "ct-seg",
             run_id           = "run-001",

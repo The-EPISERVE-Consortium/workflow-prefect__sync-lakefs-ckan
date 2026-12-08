@@ -1,12 +1,15 @@
-"""Tests for model FDO management: mint_model_qid, ensure_model_fdo, _do_sync_model."""
+"""Tests for model records: mint_model_qid, build_model_fdo, ensure_model_fdo, model_card_of, _do_sync_model."""
 
+import hashlib
 import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from episerve_specs import validate
 
 import flow.sync_ckan_with_lakefs_models as m
-from tools.lakefs_tools import _build_placeholder_model_fdo, ensure_model_fdo, mint_model_qid
+from tools.lakefs_tools import build_model_fdo, ensure_model_fdo, mint_model_qid, model_card_of
+from tools.sharding import shard_qid
 
 
 @pytest.fixture(autouse=True)
@@ -40,21 +43,69 @@ class TestMintModelQid:
         assert qid_a == qid_b
 
 
-# ── _build_placeholder_model_fdo ───────────────────────────────────────────────
+# ── the model record ──────────────────────────────────────────────────────────
 
-class TestBuildPlaceholderModelFdo:
-    def test_structure(self):
-        fdo = _build_placeholder_model_fdo("Q1234567890123", "ghcr.io/ex/model", "model", "1.0")
-        assert fdo["@id"] == "Q1234567890123"
-        assert fdo["@type"] == "DigitalObject"
-        assert fdo["kernel"]["digitalObjectType"] == "https://schema.org/SoftwareApplication"
-        assert fdo["profile"]["@type"] == "SoftwareApplication"
-        assert fdo["profile"]["name"] == "model"
-        assert fdo["profile"]["url"] == "ghcr.io/ex/model"
-        assert fdo["profile"]["softwareVersion"] == "1.0"
+IMAGE = "ghcr.io/example/model"
+CARD = {
+    "@context": "https://schema.org/",
+    "@type": "SoftwareApplication",
+    "conformsTo": "https://api.episerve.zib.de/schemas/model-card/v1.json",
+    "name": "my-model",
+    "description": "A real description from the repo.",
+    "url": IMAGE,
+    "codeRepository": "https://github.com/example/model",
+    "license": "MIT",
+    "episerve:task": {"type": "forecast"},
+    "episerve:parameters": {"type": "object", "properties": {}},
+}
 
 
-# ── ensure_model_fdo ───────────────────────────────────────────────────────────
+class FakeBranch:
+    """A lakeFS branch in memory: committed files plus the uploads of the next commit."""
+
+    def __init__(self, files=None):
+        self.files = dict(files or {})
+        self.commits = []
+
+    def object(self, path):
+        branch = self
+        from lakefs.exceptions import ObjectNotFoundException
+
+        class Obj:
+            def reader(self):
+                if path not in branch.files:
+                    raise ObjectNotFoundException(404, "not found", None)
+                return _make_reader_mock(branch.files[path]).reader()
+
+            def upload(self, data, content_type, pre_sign):
+                assert pre_sign is False         # Ceph RGW (Squid) 403s the presigned PUT
+                branch.files[path] = data
+                branch.uploaded.append(path)
+        return Obj()
+
+    uploaded: list
+
+    def commit(self, message):
+        self.commits.append((message, list(self.uploaded)))
+        self.uploaded = []
+
+
+def _run(card, files=None, **kwargs):
+    branch = FakeBranch(files)
+    branch.uploaded = []
+    with patch("tools.lakefs_tools._lakefs_client"), \
+         patch("tools.lakefs_tools.lakefs.Repository") as repo, \
+         patch("tools.lakefs_tools.get_repo_fdo", return_value=card) as fetch:
+        repo.return_value.branch.return_value = branch
+        qid, data = ensure_model_fdo(IMAGE, "model", "1.0", "models", **kwargs)
+    branch.fetch = fetch
+    return branch, qid, data
+
+
+def _paths(qid):
+    folder = shard_qid(qid)
+    return f"{folder}/{qid}.fdo.json", f"{folder}/components/model-card.json"
+
 
 def _make_reader_mock(data: bytes):
     reader = MagicMock()
@@ -66,160 +117,114 @@ def _make_reader_mock(data: bytes):
     return obj
 
 
+class TestBuildModelFdo:
+    def test_a_record_with_a_card_names_both_specs_and_is_valid(self):
+        record, data = build_model_fdo("Q1234567890123", IMAGE, "model", "1.0", CARD)
+        assert record["conformsTo"] == "https://api.episerve.zib.de/schemas/fdo/v1.json"
+        assert record["kernel"]["digitalObjectType"] == "https://schema.org/SoftwareApplication"
+        assert record["kernel"]["fdo:hasComponent"] == [{
+            "@id": "components/model-card.json", "componentId": "model-card.json",
+            "mediaType": "application/json",
+            "conformsTo": "https://api.episerve.zib.de/schemas/model-card/v1.json"}]
+        profile = record["profile"]
+        assert profile["episerveModelCard"] == {"component": "model-card.json",
+                                                "sha256": hashlib.sha256(data).hexdigest()}
+        assert json.loads(data) == CARD
+        # only the general fields are in the profile; the card's own sections are not
+        assert {k: profile[k] for k in ("name", "description", "url", "codeRepository", "license")} == \
+            {k: CARD[k] for k in ("name", "description", "url", "codeRepository", "license")}
+        assert not [k for k in profile if k.startswith("episerve:")] and "conformsTo" not in profile
+        assert profile["@id"] == "Q1234567890123" and profile["softwareVersion"] == "1.0"
+        result = validate(record, spec="fdo")
+        assert result.valid and not result.warnings, result.to_dict()
+
+    def test_a_placeholder_has_no_component_and_is_valid_with_a_warning(self):
+        record, data = build_model_fdo("Q1234567890123", IMAGE, "model", "1.0", None)
+        assert data is None and record["kernel"]["fdo:hasComponent"] == []
+        assert record["profile"]["name"] == "model" and record["profile"]["url"] == IMAGE
+        result = validate(record, spec="fdo")
+        assert result.valid and [i.path for i in result.warnings] == ["profile/episerveModelCard"]
+
+
 class TestEnsureModelFdo:
-    def _branch_mock(self, mock_repo, exists=False):
-        from lakefs.exceptions import ObjectNotFoundException
-        branch = mock_repo.return_value.branch.return_value
+    def test_a_new_model_gets_its_card_file_and_record_in_one_commit(self):
+        branch, qid, data = _run(CARD)
+        record_path, card_path = _paths(qid)
+        assert qid == mint_model_qid(IMAGE)
+        assert branch.files[record_path] == data
+        assert json.loads(branch.files[card_path]) == CARD
+        assert branch.commits == [(f"add model fdo for {qid}", [card_path, record_path])]
+        record = json.loads(data)
+        assert record["@id"] == record["kernel"]["primaryIdentifier"] == record["profile"]["@id"] == qid
 
-        if exists:
-            obj = _make_reader_mock(b'{"@id": "Q9999999999999"}')
-            branch.object.return_value = obj
-        else:
-            obj = MagicMock()
-            obj.reader.side_effect = ObjectNotFoundException
-            branch.object.return_value = obj
+    def test_a_new_model_without_a_card_gets_a_placeholder(self):
+        branch, qid, data = _run(None)
+        record_path, card_path = _paths(qid)
+        assert card_path not in branch.files
+        assert json.loads(data)["kernel"]["fdo:hasComponent"] == []
+        assert branch.commits == [(f"add model fdo for {qid}", [record_path])]
 
-        return branch
+    def test_an_existing_record_is_kept_when_the_card_cannot_be_read(self):
+        qid = mint_model_qid(IMAGE)
+        record_path, _ = _paths(qid)
+        branch, _, data = _run(None, {record_path: b'{"@id": "x"}'})
+        assert data == b'{"@id": "x"}' and branch.commits == []
 
-    def test_returns_existing_without_writing_when_repo_has_no_card(self):
-        image = "ghcr.io/example/model"
-        expected_qid = mint_model_qid(image)
+    def test_a_record_in_the_old_form_is_rewritten_keeping_its_registration(self):
+        qid = mint_model_qid(IMAGE)
+        record_path, card_path = _paths(qid)
+        old = {"@id": qid, "kernel": {"@id": qid}, "profile": {**CARD, "@id": qid, "softwareVersion": "0.9"},
+               "provenance": {"prov:generatedAtTime": "2026-05-12T09:30:00Z", "prov:wasAttributedTo": "x"}}
+        branch, _, data = _run(CARD, {record_path: json.dumps(old).encode()})
+        record = json.loads(data)
+        assert record["provenance"]["prov:generatedAtTime"] == "2026-05-12T09:30:00Z"
+        assert record["profile"]["softwareVersion"] == "0.9"              # kept from the first registration
+        assert "episerve:task" not in record["profile"] and json.loads(branch.files[card_path]) == CARD
+        assert branch.commits == [(f"update model fdo for {qid} from its model card", [card_path, record_path])]
 
-        with patch("tools.lakefs_tools._lakefs_client"), \
-             patch("tools.lakefs_tools.lakefs.Repository") as mock_repo, \
-             patch("tools.lakefs_tools.get_repo_fdo", return_value=None):
-            self._branch_mock(mock_repo, exists=True)
-            qid, fdo_bytes = ensure_model_fdo(image, "model", "1.0", "models")
+    def test_an_up_to_date_record_is_not_rewritten(self):
+        branch, qid, _ = _run(CARD)
+        record_path, _ = _paths(qid)
+        again, _, data = _run(CARD, branch.files)
+        assert again.commits == [] and data == branch.files[record_path]
 
-        assert qid == expected_qid
-        assert fdo_bytes == b'{"@id": "Q9999999999999"}'
-        # branch.commit should NOT have been called
-        branch = mock_repo.return_value.branch.return_value
-        branch.commit.assert_not_called()
+    def test_a_changed_card_rewrites_both_files(self):
+        branch, qid, _ = _run(CARD)
+        record_path, card_path = _paths(qid)
+        changed = {**CARD, "description": "A new description of the model."}
+        again, _, data = _run(changed, branch.files)
+        assert json.loads(again.files[card_path]) == changed
+        assert json.loads(data)["profile"]["description"] == "A new description of the model."
+        assert again.commits == [(f"update model fdo for {qid} from its model card", [card_path, record_path])]
 
-    def test_writes_placeholder_when_no_github_fdo(self):
-        image = "ghcr.io/example/model"
-        expected_qid = mint_model_qid(image)
+    def test_without_refresh_the_stored_record_is_returned_unread(self):
+        qid = mint_model_qid(IMAGE)
+        record_path, _ = _paths(qid)
+        branch, _, data = _run(CARD, {record_path: b'{"@id": "x"}'}, refresh=False)
+        assert data == b'{"@id": "x"}' and branch.commits == []
+        branch.fetch.assert_not_called()
 
-        with patch("tools.lakefs_tools._lakefs_client"), \
-             patch("tools.lakefs_tools.lakefs.Repository") as mock_repo, \
-             patch("tools.lakefs_tools.get_repo_fdo", return_value=None):
-            branch = self._branch_mock(mock_repo, exists=False)
-            qid, fdo_bytes = ensure_model_fdo(image, "model", "1.0", "models")
+    def test_force_writes_a_new_record(self):
+        qid = mint_model_qid(IMAGE)
+        record_path, _ = _paths(qid)
+        branch, _, _ = _run(None, {record_path: b'{"@id": "x"}'}, force=True)
+        assert len(branch.commits) == 1 and json.loads(branch.files[record_path])["@id"] == qid
 
-        assert qid == expected_qid
-        assert len(fdo_bytes) > 0
-        uploaded = branch.object.return_value.upload.call_args[1]["data"]
-        fdo = json.loads(uploaded)
-        assert fdo["@id"] == expected_qid
-        assert fdo["profile"]["@type"] == "SoftwareApplication"
-        branch.commit.assert_called_once()
+    def test_an_invalid_record_is_not_written(self):
+        with patch("tools.lakefs_tools.build_model_fdo", return_value=({"@id": "broken"}, None)):
+            with pytest.raises(RuntimeError, match="not valid"):
+                _run(CARD)
 
-    def test_uses_repo_metadata_when_available(self):
-        image = "ghcr.io/example/model"
-        expected_qid = mint_model_qid(image)
-        # repo fdo.json is a plain schema.org descriptor — no @id, no kernel
-        repo_metadata = {
-            "@context": "https://schema.org/",
-            "@type": "SoftwareApplication",
-            "name": "my-model",
-            "description": "A real description from the repo.",
-            "codeRepository": "https://github.com/example/model",
-        }
 
-        with patch("tools.lakefs_tools._lakefs_client"), \
-             patch("tools.lakefs_tools.lakefs.Repository") as mock_repo, \
-             patch("tools.lakefs_tools.get_repo_fdo", return_value=repo_metadata):
-            branch = self._branch_mock(mock_repo, exists=False)
-            qid, fdo_bytes = ensure_model_fdo(image, "model", "1.0", "models")
+class TestModelCardOf:
+    def test_the_card_comes_from_the_component(self):
+        record, data = build_model_fdo("Q1234567890123", IMAGE, "model", "1.0", CARD)
+        card, card_bytes = model_card_of(record, {"components/model-card.json": data}.__getitem__)
+        assert card == CARD and card_bytes == data
 
-        assert qid == expected_qid
-        assert len(fdo_bytes) > 0
-        uploaded = branch.object.return_value.upload.call_args[1]["data"]
-        fdo = json.loads(uploaded)
-        # QID always comes from the sync workflow, never from the repo file
-        assert fdo["@id"] == expected_qid
-        assert fdo["kernel"]["@id"] == expected_qid
-        assert fdo["kernel"]["primaryIdentifier"] == expected_qid
-        # Profile fields are merged from the repo file
-        assert fdo["profile"]["description"] == "A real description from the repo."
-        assert fdo["profile"]["name"] == "my-model"
-        assert fdo["profile"]["codeRepository"] == "https://github.com/example/model"
-        # QID-specific identity fields are never overwritten by the repo file
-        assert fdo["profile"]["@id"] == expected_qid
-
-    def _existing_branch(self, mock_repo, fdo: dict):
-        branch = mock_repo.return_value.branch.return_value
-        branch.object.return_value = _make_reader_mock(json.dumps(fdo).encode())
-        return branch
-
-    def test_existing_fdo_updated_when_card_changed(self):
-        image = "ghcr.io/example/model"
-        qid = mint_model_qid(image)
-        old = _build_placeholder_model_fdo(qid, image, "model", "1.0")
-        old["profile"]["additionalProperty"] = [{"name": "horizon"}]  # a field the card no longer has
-        card = {"@type": "SoftwareApplication", "name": "model", "description": "New.",
-                "episerve:parameters": {"type": "object", "properties": {}}}
-
-        with patch("tools.lakefs_tools._lakefs_client"), \
-             patch("tools.lakefs_tools.lakefs.Repository") as mock_repo, \
-             patch("tools.lakefs_tools.get_repo_fdo", return_value=card):
-            branch = self._existing_branch(mock_repo, old)
-            _, fdo_bytes = ensure_model_fdo(image, "model", "2.0", "models")
-
-        fdo = json.loads(branch.object.return_value.upload.call_args[1]["data"])
-        assert fdo_bytes == branch.object.return_value.upload.call_args[1]["data"]
-        assert fdo["profile"]["description"] == "New."
-        assert fdo["profile"]["episerve:parameters"] == card["episerve:parameters"]
-        assert "additionalProperty" not in fdo["profile"]
-        assert fdo["profile"]["@id"] == qid
-        assert fdo["profile"]["softwareVersion"] == "1.0"  # kept from the first registration
-        assert fdo["provenance"] == old["provenance"]
-        branch.commit.assert_called_once()
-
-    def test_existing_fdo_kept_when_card_unchanged(self):
-        image = "ghcr.io/example/model"
-        qid = mint_model_qid(image)
-        card = {"@type": "SoftwareApplication", "name": "model", "description": "Same."}
-        fdo = _build_placeholder_model_fdo(qid, image, "model", "1.0")
-        fdo["profile"].update(card)
-
-        with patch("tools.lakefs_tools._lakefs_client"), \
-             patch("tools.lakefs_tools.lakefs.Repository") as mock_repo, \
-             patch("tools.lakefs_tools.get_repo_fdo", return_value=card):
-            branch = self._existing_branch(mock_repo, fdo)
-            ensure_model_fdo(image, "model", "2.0", "models")
-
-        branch.object.return_value.upload.assert_not_called()
-        branch.commit.assert_not_called()
-
-    def test_existing_fdo_not_refreshed_without_refresh(self):
-        image = "ghcr.io/example/model"
-        with patch("tools.lakefs_tools._lakefs_client"), \
-             patch("tools.lakefs_tools.lakefs.Repository") as mock_repo, \
-             patch("tools.lakefs_tools.get_repo_fdo") as mock_card:
-            branch = self._branch_mock(mock_repo, exists=True)
-            _, fdo_bytes = ensure_model_fdo(image, "model", "1.0", "models", refresh=False)
-
-        assert fdo_bytes == b'{"@id": "Q9999999999999"}'
-        mock_card.assert_not_called()
-        branch.commit.assert_not_called()
-
-    def test_force_overwrites_existing(self):
-        image = "ghcr.io/example/model"
-
-        with patch("tools.lakefs_tools._lakefs_client"), \
-             patch("tools.lakefs_tools.lakefs.Repository") as mock_repo, \
-             patch("tools.lakefs_tools.get_repo_fdo", return_value=None):
-            branch = self._branch_mock(mock_repo, exists=True)
-            ensure_model_fdo(image, "model", "1.0", "models", force=True)
-
-        # With force=True, should write even if object exists
-        branch.object.return_value.upload.assert_called_once()
-        # Upload must skip the presigned PUT (Ceph RGW / Squid 403s the
-        # Content-Type signed-header mismatch).
-        assert branch.object.return_value.upload.call_args[1]["pre_sign"] is False
-        branch.commit.assert_called_once()
+    def test_a_placeholder_has_no_card(self):
+        record, _ = build_model_fdo("Q1234567890123", IMAGE, "model", "1.0", None)
+        assert model_card_of(record, lambda name: pytest.fail("nothing to read")) == (None, None)
 
 
 # ── _do_sync_model ─────────────────────────────────────────────────────────────

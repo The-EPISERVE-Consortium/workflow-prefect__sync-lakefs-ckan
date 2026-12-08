@@ -10,6 +10,8 @@ from urllib.parse import quote
 import lakefs
 from lakefs.exceptions import ObjectNotFoundException
 
+from episerve_specs import validate as validate_spec
+
 from tools.github_tools import get_repo_fdo
 from tools.sharding import shard_qid
 
@@ -194,14 +196,56 @@ def mint_model_qid(docker_image: str) -> str:
     return f"Q{int(digest, 16) % 10**13:013d}"
 
 
-def _build_placeholder_model_fdo(
+MODEL_CARD_FILE = "model-card.json"
+MODEL_CARD_SPEC = "https://api.episerve.zib.de/schemas/model-card/v1.json"
+FDO_SPEC = "https://api.episerve.zib.de/schemas/fdo/v1.json"
+# The card fields the record keeps in its profile; the rest of the card is only in model-card.json.
+MODEL_PROFILE_FIELDS = ("name", "description", "url", "softwareVersion", "codeRepository", "license")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def model_card_bytes(card: dict) -> bytes:
+    """How a model card is stored as ``components/model-card.json``."""
+    return (json.dumps(card, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def build_model_fdo(
     qid: str,
     docker_image: str,
     model_name: str,
     docker_tag: str,
-) -> dict:
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {
+    card: dict | None,
+    generated_at: str | None = None,
+) -> tuple[dict, bytes | None]:
+    """The record of a model (FDO spec, kind model) and the bytes of its card file.
+
+    The card's general fields go to the profile; the card itself is the component
+    ``components/model-card.json``, which names the model-card spec. Without a card the
+    record is a placeholder with no component (valid, with a warning).
+    """
+    now = _now()
+    profile = {
+        "@context":        "https://schema.org/",
+        "@type":           "SoftwareApplication",
+        "@id":             qid,
+        "name":            model_name,
+        "description":     f"Auto-created placeholder for model '{model_name}'.",
+        "url":             docker_image,
+        "softwareVersion": docker_tag,
+    }
+    components, data = [], None
+    if card is not None:
+        for key in MODEL_PROFILE_FIELDS:
+            if isinstance(card.get(key), str) and card[key]:
+                profile[key] = card[key]
+        data = model_card_bytes(card)
+        profile["episerveModelCard"] = {"component": MODEL_CARD_FILE, "sha256": hashlib.sha256(data).hexdigest()}
+        components = [{"@id": f"components/{MODEL_CARD_FILE}", "componentId": MODEL_CARD_FILE,
+                       "mediaType": "application/json", "conformsTo": MODEL_CARD_SPEC}]
+    record = {
         "@context": [
             "https://w3id.org/fdo/context/v1",
             {
@@ -210,8 +254,9 @@ def _build_placeholder_model_fdo(
                 "fdo": "https://w3id.org/fdo/vocabulary/",
             },
         ],
-        "@id":   qid,
-        "@type": "DigitalObject",
+        "@id":        qid,
+        "@type":      "DigitalObject",
+        "conformsTo": FDO_SPEC,
         "kernel": {
             "@id":               qid,
             "digitalObjectType": "https://schema.org/SoftwareApplication",
@@ -219,33 +264,41 @@ def _build_placeholder_model_fdo(
             "kernelVersion":     "v1",
             "immutable":         False,
             "modified":          now,
+            "fdo:hasComponent":  components,
         },
-        "profile": {
-            "@context":        "https://schema.org/",
-            "@type":           "SoftwareApplication",
-            "@id":             qid,
-            "name":            model_name,
-            "description":     f"Auto-created placeholder for model '{model_name}'.",
-            "url":             docker_image,
-            "softwareVersion": docker_tag,
-        },
+        "profile": profile,
         "provenance": {
-            "prov:generatedAtTime": now,
+            "prov:generatedAtTime": generated_at or now,
             "prov:wasAttributedTo": "EPISERVE Consortium sync-lakefs-ckan",
         },
     }
+    return record, data
 
 
-def _model_profile(placeholder: dict, card: dict | None) -> dict:
-    """The model's profile: the placeholder profile with every field of its card on top.
+def _without_modified(record: dict) -> dict:
+    out = json.loads(json.dumps(record))
+    (out.get("kernel") or {}).pop("modified", None)
+    return out
 
-    The card is the model repository's ``fdo.json`` (a model card); ``@id`` always stays the QID.
-    """
-    profile = dict(placeholder)
-    for key, value in (card or {}).items():
-        if key != "@id":
-            profile[key] = value
-    return profile
+
+def _card_path(qid: str) -> str:
+    return f"{shard_qid(qid)}/components/{MODEL_CARD_FILE}"
+
+
+def _read(branch, path: str) -> bytes | None:
+    try:
+        with branch.object(path).reader() as f:
+            return f.read()
+    except ObjectNotFoundException:
+        return None
+
+
+def _check_record(record: dict) -> None:
+    """Refuse to write a record the FDO spec rejects."""
+    result = validate_spec(record, spec="fdo")
+    if not result.valid:
+        raise RuntimeError(f"the model record {record.get('@id')} is not valid: "
+                           + "; ".join(f"{i.path}: {i.message}" for i in result.errors))
 
 
 def ensure_model_fdo(
@@ -256,29 +309,24 @@ def ensure_model_fdo(
     force: bool = False,
     log=print,
     refresh: bool = True,
-) -> str:
+) -> tuple[str, bytes]:
     """
-    Ensure the model descriptor FDO in the lakeFS models repo matches the model card.
+    Ensure the model's record in the lakeFS models repo matches its model card.
 
-    The card is the model's GitHub repository's fdo.json; its fields make up the
-    FDO profile. A new FDO is written when none exists (a placeholder if the repo
-    has no card). With refresh, an existing one is rewritten when its profile
-    differs from the card; without, it is returned as it is. The QID is always
-    derived from docker_image, never taken from the card. Returns (QID, FDO bytes).
+    The card is the model's GitHub repository's fdo.json. It is stored as
+    ``components/model-card.json``; the record (FDO spec, kind model) keeps the card's
+    general fields and its checksum. A new record is written when none exists (a
+    placeholder without a component if the repository has no card). With refresh, an
+    existing one is rewritten when it or the card differs, in one commit; without, it is
+    returned as it is. If the card cannot be fetched, the stored record is kept. The QID
+    is always derived from docker_image. Returns (QID, record bytes).
     """
     qid    = mint_model_qid(docker_image)
     path   = f"{shard_qid(qid)}/{qid}.fdo.json"
     client = _lakefs_client()
     branch = lakefs.Repository(lakefs_models_repo, client=client).branch(LAKEFS_BRANCH)
 
-    existing_bytes = None
-    if not force:
-        try:
-            with branch.object(path).reader() as f:
-                existing_bytes = f.read()
-        except ObjectNotFoundException:
-            pass
-
+    existing_bytes = None if force else _read(branch, path)
     if existing_bytes is not None and not refresh:
         log(f"  model '{model_name}' ({qid}): already in lakeFS models repo.")
         return qid, existing_bytes
@@ -288,35 +336,50 @@ def ensure_model_fdo(
         if card is None:
             log(f"  model '{model_name}' ({qid}): in lakeFS models repo, no card in the repository — keeping it.")
             return qid, existing_bytes
-        fdo = json.loads(existing_bytes)
-        old = fdo.get("profile", {})
-        placeholder = _build_placeholder_model_fdo(qid, docker_image, model_name, old.get("softwareVersion", docker_tag))["profile"]
-        profile = _model_profile(placeholder, card)
-        if profile == old:
+        old = json.loads(existing_bytes)
+        old_profile = old.get("profile") or {}
+        record, data = build_model_fdo(
+            qid, docker_image, model_name, old_profile.get("softwareVersion", docker_tag), card,
+            generated_at=(old.get("provenance") or {}).get("prov:generatedAtTime"))
+        if _without_modified(record) == _without_modified(old) and _read(branch, _card_path(qid)) == data:
             log(f"  model '{model_name}' ({qid}): in lakeFS models repo and up to date.")
             return qid, existing_bytes
-        fdo["profile"] = profile
-        fdo.setdefault("kernel", {})["modified"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         message = f"update model fdo for {qid} from its model card"
-        log(f"  model '{model_name}' ({qid}): model card changed — updating.")
+        log(f"  model '{model_name}' ({qid}): model card or record changed — updating.")
     else:
-        fdo = _build_placeholder_model_fdo(qid, docker_image, model_name, docker_tag)
+        record, data = build_model_fdo(qid, docker_image, model_name, docker_tag, card)
         if card is not None:
             log(f"  model '{model_name}' ({qid}): model card found in the repository.")
-            fdo["profile"] = _model_profile(fdo["profile"], card)
         else:
             log(f"  model '{model_name}' ({qid}): no fdo.json in the repository — writing placeholder.")
         message = f"add model fdo for {qid}"
 
-    fdo_bytes = json.dumps(fdo, indent=2).encode()
+    _check_record(record)
+    fdo_bytes = json.dumps(record, indent=2).encode()
     # pre_sign=False: upload via the lakeFS API, not a presigned PUT. The SDK
     # omits Content-Type from the presigned SigV4 signature and Ceph RGW (Squid)
     # rejects the mismatch with 403 AccessDenied. Same fix as
     # workflow-prefect__dataset-downloader and workflow-prefect__model-runner.
+    if data is not None:
+        branch.object(_card_path(qid)).upload(data=data, content_type="application/json", pre_sign=False)
     branch.object(path).upload(data=fdo_bytes, content_type="application/json", pre_sign=False)
-    branch.commit(message=message)
+    branch.commit(message=message)        # the card and the record in one commit
     log(f"  model '{model_name}' ({qid}): written to lakeFS models repo.")
     return qid, fdo_bytes
+
+
+def model_card_of(record: dict, read) -> tuple[dict | None, bytes | None]:
+    """The model card of a record and the bytes of its file.
+
+    ``read(path)`` returns the bytes of a file of the model's object, given its path below the object.
+    A record without the card component has no card (a placeholder): ``(None, None)``.
+    """
+    names = [c.get("componentId") for c in (record.get("kernel") or {}).get("fdo:hasComponent") or []
+             if isinstance(c, dict)]
+    if MODEL_CARD_FILE not in names:
+        return None, None
+    data = read(f"components/{MODEL_CARD_FILE}")
+    return json.loads(data), data
 
 
 def list_models(lakefs_models_repo: str) -> list:
@@ -332,13 +395,18 @@ def list_models(lakefs_models_repo: str) -> list:
 
 
 def get_model_metadata(model_qid: str, lakefs_models_repo: str) -> dict:
-    """Read a model descriptor FDO and return a flat metadata dict."""
+    """Read a model's record and its card, and return a flat metadata dict.
+
+    ``model_card`` is the card (``components/model-card.json``), None for a placeholder;
+    ``model_card_bytes`` is that file as stored.
+    """
     client = _lakefs_client()
     branch = lakefs.Repository(lakefs_models_repo, client=client).branch(LAKEFS_BRANCH)
-    path   = f"{shard_qid(model_qid)}/{model_qid}.fdo.json"
-    with branch.object(path).reader() as f:
+    folder = shard_qid(model_qid)
+    with branch.object(f"{folder}/{model_qid}.fdo.json").reader() as f:
         raw = f.read()
     fdo = json.loads(raw)
+    card, card_bytes = model_card_of(fdo, lambda name: _read(branch, f"{folder}/{name}"))
 
     profile = fdo.get("profile", {})
     extras  = {e.get("key", ""): e.get("value", "") for e in fdo.get("extras", [])} if isinstance(fdo.get("extras"), list) else {}
@@ -358,7 +426,8 @@ def get_model_metadata(model_qid: str, lakefs_models_repo: str) -> dict:
         "docker_image_created":  extras.get("docker_image_created", ""),
         # when the model was first registered (the FDO's own creation time, kept when the FDO is rewritten)
         "created":               (fdo.get("provenance") or {}).get("prov:generatedAtTime", ""),
-        "model_card":            profile,
+        "model_card":            card,
+        "model_card_bytes":      card_bytes,
         "fdo_bytes":             raw,
     }
 

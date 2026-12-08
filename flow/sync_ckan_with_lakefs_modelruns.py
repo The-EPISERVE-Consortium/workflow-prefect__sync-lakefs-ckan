@@ -13,7 +13,7 @@ from prefect import flow, task
 from prefect.logging import get_run_logger
 
 from tools.ckan_tools import _ckan_delete_run, _ckan_run_exists, create_model_run, ensure_model
-from tools.lakefs_tools import ensure_model_fdo, get_run_metadata, list_runs
+from tools.lakefs_tools import ensure_model_fdo, get_model_metadata, get_run_metadata, list_runs
 
 
 def _do_sync_run(run_id: str, lakefs_run_repo: str, log=print, force_recreate: bool = False) -> None:
@@ -59,6 +59,15 @@ def _do_sync_run(run_id: str, lakefs_run_repo: str, log=print, force_recreate: b
             _fdo_profile = json.loads(model_fdo_bytes).get("profile", {}) if model_fdo_bytes else {}
         except Exception:
             _fdo_profile = {}
+        # The card is the record's component model-card.json, not its profile.
+        card, card_bytes, missing = None, None, False
+        if model_qid:
+            try:
+                meta = get_model_metadata(model_qid, lakefs_models_repo)
+                card, card_bytes = meta["model_card"], meta["model_card_bytes"]
+                missing = card is None
+            except Exception as e:  # the card extras are then left as they are
+                log(f"{run_id}: model card of {model_qid} not read — {e}")
         ensure_model(
             model_name            = model_name,
             docker_image          = model_image,
@@ -67,7 +76,9 @@ def _do_sync_run(run_id: str, lakefs_run_repo: str, log=print, force_recreate: b
             fdo_bytes             = model_fdo_bytes,
             description           = _fdo_profile.get("description", ""),
             git_repo              = _fdo_profile.get("codeRepository", ""),
-            model_card            = _fdo_profile or None,
+            model_card            = card,
+            model_card_bytes      = card_bytes,
+            model_card_missing    = missing,
             force_recreate        = force_recreate,
         )
     create_model_run(

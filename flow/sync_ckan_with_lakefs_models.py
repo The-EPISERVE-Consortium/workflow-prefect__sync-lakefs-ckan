@@ -49,6 +49,8 @@ def _do_sync_model(model_qid: str, lakefs_models_repo: str, log=print, force_rec
         modality              = meta.get("modality",              ""),
         paper_doi             = meta.get("paper_doi",             ""),
         model_card            = meta.get("model_card"),
+        model_card_bytes      = meta.get("model_card_bytes"),
+        model_card_missing    = meta.get("model_card") is None,
         force_recreate        = force_recreate,
         created               = meta.get("created",               ""),
     )

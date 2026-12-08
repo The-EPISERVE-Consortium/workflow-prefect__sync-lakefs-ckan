@@ -303,3 +303,70 @@ def test_model_creation_lookup_failure_preserves_the_original_error():
         with pytest.raises(RuntimeError) as raised:
             ckan_tools._create_model_once({'name': 'q1'})
     assert raised.value is error
+
+
+def test_an_existing_model_keeps_its_record_and_card_file_equal_to_lakefs():
+    existing = _existing(notes=ckan_tools._model_notes("m", "d", "Q1"), url="https://github.com/x/m")
+    existing["result"]["resources"] = [{"id": "r1", "name": "Q1.fdo.json", "hash": "old"}]
+    with patch("tools.ckan_tools.requests.get") as g, \
+         patch("tools.ckan_tools._ckan_api"), \
+         patch("tools.ckan_tools.sync_json_upload") as upload:
+        g.return_value.json.return_value = existing
+        ckan_tools.create_model(
+            name="m", description="d", git_repo="https://github.com/x/m", docker_image="ghcr.io/x/m",
+            docker_tag="latest", algorithm="", input_format="", output_format="",
+            lead_researcher="", model_qid="Q1", fdo_bytes=b"record", model_card=_card(),
+            model_card_bytes=b"card",
+        )
+    assert [c.args[1:] for c in upload.call_args_list] == [
+        ("Q1.fdo.json", b"record", "FDO metadata"), ("model-card.json", b"card", "Model card (model-card spec)")]
+
+
+def test_a_model_without_a_card_file_uploads_only_its_record():
+    with patch("tools.ckan_tools.requests.get") as g, \
+         patch("tools.ckan_tools._ckan_api") as api, \
+         patch("tools.ckan_tools._vocabs", return_value={}), \
+         patch("tools.ckan_tools.sync_json_upload") as upload:
+        g.return_value.json.return_value = {"success": False}
+        api.return_value = {"id": "q1"}
+        ckan_tools.create_model(
+            name="m", description="d", git_repo="", docker_image="ghcr.io/x/m",
+            docker_tag="latest", algorithm="", input_format="", output_format="",
+            lead_researcher="", model_qid="Q1", fdo_bytes=b"record",
+        )
+    assert [c.args[1] for c in upload.call_args_list] == ["Q1.fdo.json"]
+
+
+def test_an_unchanged_upload_is_left_alone_and_a_changed_one_replaced_in_place():
+    import hashlib
+    content = b'{"a": 1}'
+    same = {"id": "p", "resources": [{"id": "r", "name": "model-card.json", "hash": hashlib.sha256(content).hexdigest()}]}
+    with patch("tools.ckan_tools.requests.post") as post:
+        assert not ckan_tools.sync_json_upload(same, "model-card.json", content, "card")
+        post.assert_not_called()
+        post.return_value.json.return_value = {"success": True, "result": {"id": "r"}}
+        post.return_value.status_code = 200
+        changed = {"id": "p", "resources": [{"id": "r", "name": "model-card.json", "hash": "old"}]}
+        assert ckan_tools.sync_json_upload(changed, "model-card.json", content, "card")
+    url, = post.call_args.args
+    assert url.endswith("/resource_patch") and post.call_args.kwargs["data"]["id"] == "r"
+    assert post.call_args.kwargs["data"]["hash"] == hashlib.sha256(content).hexdigest()
+
+
+def test_a_model_without_a_card_is_marked_as_such_and_its_old_card_extras_go():
+    existing = _existing(notes=ckan_tools._model_notes("m", "d", "Q1"), url="https://github.com/x/m")
+    existing["result"]["extras"] = [{"key": "docker_tag", "value": "latest"}, {"key": "model_task", "value": "{}"}]
+    with patch("tools.ckan_tools.requests.get") as g, \
+         patch("tools.ckan_tools._ckan_api") as api, \
+         patch("tools.ckan_tools.sync_json_upload"):
+        g.return_value.json.return_value = existing
+        ckan_tools.create_model(
+            name="m", description="d", git_repo="https://github.com/x/m", docker_image="ghcr.io/x/m",
+            docker_tag="latest", algorithm="", input_format="", output_format="",
+            lead_researcher="", model_qid="Q1", model_card_missing=True,
+        )
+    extras = {e["key"]: e["value"] for e in next(c.args[1] for c in api.call_args_list
+                                                  if c.args[0] == "package_patch")["extras"]}
+    assert extras["docker_tag"] == "latest" and "model_task" not in extras
+    assert extras["model_card_valid"] == "false"
+    assert "no model card" in json.loads(extras["model_card_validation"])["issues"][0]["message"]

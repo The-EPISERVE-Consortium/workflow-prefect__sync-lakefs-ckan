@@ -80,21 +80,41 @@ class FakeBranch:
 
             def upload(self, data, content_type, pre_sign):
                 assert pre_sign is False         # Ceph RGW (Squid) 403s the presigned PUT
+                if path.endswith(branch.fail_upload or "\0"):
+                    raise RuntimeError("upload failed")
+                branch.before.setdefault(path, branch.files.get(path))
                 branch.files[path] = data
                 branch.uploaded.append(path)
         return Obj()
 
     uploaded: list
     refuse = None             # a commit of another writer that takes the uploads along: "taken" or "lost"
+    fail_upload = None        # the upload of the path ending so fails
+
+    @property
+    def before(self):
+        """The committed content of each staged path (None: none), to undo the staging."""
+        return self.__dict__.setdefault("_before", {})
+
+    def reset_changes(self, path_type, path):
+        assert path_type == "object"
+        old = self.before.pop(path)
+        if old is None:
+            self.files.pop(path, None)
+        else:
+            self.files[path] = old
+        self.uploaded.remove(path)
 
     def commit(self, message):
         if self.refuse:
             if self.refuse == "taken":
                 self.commits.append(("someone else's commit", list(self.uploaded)))
                 self.uploaded = []
+                self.before.clear()
             raise RuntimeError("predicate failed")
         self.commits.append((message, list(self.uploaded)))
         self.uploaded = []
+        self.before.clear()
 
     def uncommitted(self):
         return [SimpleNamespace(path=p) for p in self.uploaded]
@@ -234,9 +254,23 @@ class TestConcurrentWriters:
         assert branch.commits == [("someone else's commit", [card_path, record_path])]
         assert branch.files[record_path] == data
 
-    def test_a_commit_refused_for_another_reason_raises(self):
+    def test_a_commit_refused_for_another_reason_raises_and_leaves_nothing_staged(self):
+        from tools import lakefs_tools
+        branch = FakeBranch({"old": b"x"})
+        branch.uploaded, branch.refuse = [], "lost"
         with pytest.raises(RuntimeError, match="predicate failed"):
-            _run(CARD, refuse="lost")
+            lakefs_tools._commit_files(branch, {"card": b"new card", "record": b"new record"}, "m")
+        assert branch.uploaded == [] and branch.files == {"old": b"x"}
+
+    def test_a_failed_upload_leaves_nothing_staged_for_a_later_commit(self):
+        """Otherwise the next commit, by any writer, publishes the new card next to the old record."""
+        from tools import lakefs_tools
+        branch = FakeBranch({"card": b"old card", "record": b"old record"})
+        branch.uploaded, branch.fail_upload = [], "record"
+        with pytest.raises(RuntimeError, match="upload failed"):
+            lakefs_tools._commit_files(branch, {"card": b"new card", "record": b"new record"}, "m")
+        assert branch.uploaded == [] and branch.commits == []
+        assert branch.files == {"card": b"old card", "record": b"old record"}
 
     def test_the_models_of_one_run_write_one_at_a_time(self):
         import threading

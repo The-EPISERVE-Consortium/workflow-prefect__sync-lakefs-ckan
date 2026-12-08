@@ -307,19 +307,33 @@ def _commit_files(branch, files: dict[str, bytes], message: str) -> None:
     when every file is committed with these bytes.
     """
     with _MODELS_WRITE:
-        # pre_sign=False: upload via the lakeFS API, not a presigned PUT. The SDK
-        # omits Content-Type from the presigned SigV4 signature and Ceph RGW (Squid)
-        # rejects the mismatch with 403 AccessDenied. Same fix as
-        # workflow-prefect__dataset-downloader and workflow-prefect__model-runner.
-        for path, data in files.items():
-            branch.object(path).upload(data=data, content_type="application/json", pre_sign=False)
         try:
+            # pre_sign=False: upload via the lakeFS API, not a presigned PUT. The SDK
+            # omits Content-Type from the presigned SigV4 signature and Ceph RGW (Squid)
+            # rejects the mismatch with 403 AccessDenied. Same fix as
+            # workflow-prefect__dataset-downloader and workflow-prefect__model-runner.
+            for path, data in files.items():
+                branch.object(path).upload(data=data, content_type="application/json", pre_sign=False)
             branch.commit(message=message)
         except Exception:
-            pending = {c.path for c in branch.uncommitted()}
-            if not pending & set(files) and all(_read(branch, path) == data for path, data in files.items()):
+            pending = {c.path for c in branch.uncommitted()} & set(files)
+            if not pending and all(_read(branch, path) == data for path, data in files.items()):
                 return
+            _discard(branch, pending)
             raise
+
+
+def _discard(branch, paths) -> None:
+    """Undo the staged (uncommitted) changes of ``paths``.
+
+    Left staged, a card uploaded without its record (or the other way round) would be published by the
+    next commit to the branch, by any writer, with a record whose checksum does not match it.
+    """
+    for path in sorted(paths):
+        try:
+            branch.reset_changes(path_type="object", path=path)
+        except Exception as exc:  # the original error matters more; the next sync rewrites both files
+            print(f"could not undo the staged change of {path}: {exc}")
 
 
 def _check_record(record: dict) -> None:

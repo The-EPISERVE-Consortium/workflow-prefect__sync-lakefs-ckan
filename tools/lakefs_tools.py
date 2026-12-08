@@ -11,7 +11,7 @@ from urllib.parse import quote
 import lakefs
 from lakefs.exceptions import ObjectNotFoundException
 
-from episerve_specs import validate as validate_spec
+from episerve_specs import schema_url, validate as validate_spec
 
 from tools.github_tools import get_repo_card
 from tools.sharding import shard_qid
@@ -198,8 +198,8 @@ def mint_model_qid(docker_image: str) -> str:
 
 
 MODEL_CARD_FILE = "model-card.json"
-MODEL_CARD_SPEC = "https://api.episerve.zib.de/schemas/model-card/v1.json"
-FDO_SPEC = "https://api.episerve.zib.de/schemas/fdo/v1.json"
+MODEL_CARD_SPEC = schema_url("model-card", "1")
+FDO_SPEC = schema_url("fdo", "1")
 # The card fields the record keeps in its profile; the rest of the card is only in model-card.json.
 MODEL_PROFILE_FIELDS = ("name", "description", "url", "softwareVersion", "codeRepository", "license")
 
@@ -406,18 +406,38 @@ def ensure_model_fdo(
     return qid, fdo_bytes
 
 
+class ModelCardUnreadable(Exception):
+    """The record of a model names a card that cannot be read, or one in a form this sync does not know."""
+
+
 def model_card_of(record: dict, read) -> tuple[dict | None, bytes | None]:
     """The model card of a record and the bytes of its file.
 
-    ``read(path)`` returns the bytes of a file of the model's object, given its path below the object.
-    A record without the card component has no card (a placeholder): ``(None, None)``.
+    ``read(path)`` returns the bytes of a file of the model's object, given its path below the object,
+    or None if there is none. A record without the card component has no card (a placeholder):
+    ``(None, None)``. Raises ModelCardUnreadable when that is not known: a record written before the
+    card was a component (it has no ``conformsTo``; the models sync rewrites it), or a card file that
+    is missing, is not JSON or does not match the checksum in the record.
     """
+    if not record.get("conformsTo"):
+        raise ModelCardUnreadable("the record predates the card component; the models sync rewrites it")
     names = [c.get("componentId") for c in (record.get("kernel") or {}).get("fdo:hasComponent") or []
              if isinstance(c, dict)]
     if MODEL_CARD_FILE not in names:
         return None, None
     data = read(f"components/{MODEL_CARD_FILE}")
-    return json.loads(data), data
+    if data is None:
+        raise ModelCardUnreadable(f"the record names components/{MODEL_CARD_FILE}, which is missing")
+    expected = ((record.get("profile") or {}).get("episerveModelCard") or {}).get("sha256")
+    if expected and hashlib.sha256(data).hexdigest() != expected:
+        raise ModelCardUnreadable(f"components/{MODEL_CARD_FILE} does not match the checksum in the record")
+    try:
+        card = json.loads(data)
+    except ValueError as e:
+        raise ModelCardUnreadable(f"components/{MODEL_CARD_FILE} is not JSON: {e}") from None
+    if not isinstance(card, dict):
+        raise ModelCardUnreadable(f"components/{MODEL_CARD_FILE} is not a JSON object")
+    return card, data
 
 
 def list_models(lakefs_models_repo: str) -> list:
@@ -436,7 +456,8 @@ def get_model_metadata(model_qid: str, lakefs_models_repo: str) -> dict:
     """Read a model's record and its card, and return a flat metadata dict.
 
     ``model_card`` is the card (``components/model-card.json``), None for a placeholder;
-    ``model_card_bytes`` is that file as stored.
+    ``model_card_bytes`` is that file as stored. If the card cannot be read (see model_card_of),
+    both are None and ``model_card_problem`` says why; it is empty otherwise.
     """
     client = _lakefs_client()
     branch = lakefs.Repository(lakefs_models_repo, client=client).branch(LAKEFS_BRANCH)
@@ -444,7 +465,11 @@ def get_model_metadata(model_qid: str, lakefs_models_repo: str) -> dict:
     with branch.object(f"{folder}/{model_qid}.fdo.json").reader() as f:
         raw = f.read()
     fdo = json.loads(raw)
-    card, card_bytes = model_card_of(fdo, lambda name: _read(branch, f"{folder}/{name}"))
+    try:
+        card, card_bytes = model_card_of(fdo, lambda name: _read(branch, f"{folder}/{name}"))
+        problem = ""
+    except ModelCardUnreadable as e:
+        card, card_bytes, problem = None, None, str(e)
 
     profile = fdo.get("profile", {})
     extras  = {e.get("key", ""): e.get("value", "") for e in fdo.get("extras", [])} if isinstance(fdo.get("extras"), list) else {}
@@ -466,6 +491,7 @@ def get_model_metadata(model_qid: str, lakefs_models_repo: str) -> dict:
         "created":               (fdo.get("provenance") or {}).get("prov:generatedAtTime", ""),
         "model_card":            card,
         "model_card_bytes":      card_bytes,
+        "model_card_problem":    problem,
         "fdo_bytes":             raw,
     }
 

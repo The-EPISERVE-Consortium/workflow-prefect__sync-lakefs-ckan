@@ -15,6 +15,10 @@ from episerve_specs import validate as validate_spec
 
 from tools.github_tools import get_image_created
 
+# Seconds to wait for CKAN: a hung response would otherwise hang the flow run.
+CKAN_TIMEOUT = 60
+
+
 def _ckan_url() -> str:
     return os.environ["CKAN_HOST"]
 
@@ -120,6 +124,7 @@ def _ckan_api(action: str, payload: dict) -> dict:
         f"{_ckan_url()}/api/3/action/{action}",
         headers=_ckan_headers(),
         json=payload,
+        timeout=CKAN_TIMEOUT,
     )
     body = _parse_json(r, action)
     if not body["success"]:
@@ -138,6 +143,7 @@ def _ckan_upload_resource(pkg_id: str, filename: str, content: bytes, descriptio
             "description": description,
         },
         files={"upload": (filename, content, "application/json")},
+        timeout=CKAN_TIMEOUT,
     )
     body = _parse_json(r, "resource_create (upload)")
     if not body["success"]:
@@ -148,7 +154,7 @@ def _ckan_upload_resource(pkg_id: str, filename: str, content: bytes, descriptio
 @lru_cache(maxsize=1)
 def _vocabs() -> dict:
     """Return {vocab_name: vocab_id} for all registered tag vocabularies."""
-    r = requests.get(f"{_ckan_url()}/api/3/action/vocabulary_list")
+    r = requests.get(f"{_ckan_url()}/api/3/action/vocabulary_list", timeout=CKAN_TIMEOUT)
     return {v["name"]: v["id"] for v in _parse_json(r, "vocabulary_list")["result"]}
 
 
@@ -270,6 +276,7 @@ def _ckan_run_exists(run_id: str) -> bool:
     r = requests.get(
         f"{_ckan_url()}/api/3/action/package_search",
         params={"q": f"extras_qid:{run_id}", "rows": 1},
+        timeout=CKAN_TIMEOUT,
     )
     return _parse_json(r, "package_search")["result"]["count"] > 0
 
@@ -279,6 +286,7 @@ def _ckan_raw_dataset_exists(qid: str) -> bool:
     r = requests.get(
         f"{_ckan_url()}/api/3/action/package_search",
         params={"q": f"extras_qid:{qid}", "rows": 1},
+        timeout=CKAN_TIMEOUT,
     )
     return _parse_json(r, "package_search")["result"]["count"] > 0
 
@@ -293,6 +301,7 @@ def _ckan_fetch_raw_dataset(qid: str) -> dict | None:
     r = requests.get(
         f"{_ckan_url()}/api/3/action/package_search",
         params={"q": f"extras_qid:{qid}", "rows": 1},
+        timeout=CKAN_TIMEOUT,
     )
     result = _parse_json(r, "package_search")["result"]
     if result["count"] == 0:
@@ -485,7 +494,8 @@ def _create_model_once(payload: dict) -> tuple[dict, bool]:
         # that race: verify the exact active package before accepting it.
         try:
             response = requests.get(
-                f"{_ckan_url()}/api/3/action/package_show?id={payload['name']}"
+                f"{_ckan_url()}/api/3/action/package_show?id={payload['name']}",
+                timeout=CKAN_TIMEOUT,
             )
             body = _parse_json(response, "package_show after model creation failure")
         except Exception:
@@ -540,7 +550,7 @@ def create_model(
     """
     card_extras = missing_card_extras() if model_card is None and model_card_missing else model_card_extras(model_card)
     slug = model_qid.lower()
-    r = requests.get(f"{_ckan_url()}/api/3/action/package_show?id={slug}")
+    r = requests.get(f"{_ckan_url()}/api/3/action/package_show?id={slug}", timeout=CKAN_TIMEOUT)
     body = _parse_json(r, "package_show")
     if body["success"]:
         if not force_recreate:
@@ -867,6 +877,7 @@ def sync_json_upload(pkg: dict, name: str, content: bytes, description: str) -> 
         headers=_ckan_headers(),
         data={**fields, "hash": checksum},
         files={"upload": (name, content, "application/json")},
+        timeout=CKAN_TIMEOUT,
     )
     body = _parse_json(r, f"{action} ({name})")
     if not body["success"]:

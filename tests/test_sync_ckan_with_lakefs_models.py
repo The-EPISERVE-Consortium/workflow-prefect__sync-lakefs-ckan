@@ -9,7 +9,7 @@ import pytest
 from episerve_specs import validate
 
 import flow.sync_ckan_with_lakefs_models as m
-from tools.lakefs_tools import build_model_fdo, ensure_model_fdo, mint_model_qid, model_card_of
+from tools.lakefs_tools import ModelCardUnreadable, build_model_fdo, ensure_model_fdo, mint_model_qid, model_card_of
 from tools.sharding import shard_qid
 
 
@@ -307,6 +307,29 @@ class TestModelCardOf:
         record, _ = build_model_fdo("Q1234567890123", IMAGE, "model", "1.0", None)
         assert model_card_of(record, lambda name: pytest.fail("nothing to read")) == (None, None)
 
+    def test_a_record_from_before_the_card_component_is_not_taken_for_a_placeholder(self):
+        # the old sync kept the whole card in the profile and wrote no conformsTo
+        legacy = {"@id": "Q1234567890123", "kernel": {}, "profile": dict(CARD)}
+        with pytest.raises(ModelCardUnreadable, match="predates"):
+            model_card_of(legacy, lambda name: pytest.fail("nothing to read"))
+
+    @pytest.mark.parametrize("stored, problem", [
+        (None, "missing"),
+        (b"{not json", "not JSON"),
+        (b"[]", "not a JSON object"),
+    ])
+    def test_a_missing_or_corrupt_card_file_is_reported(self, stored, problem):
+        record, _ = build_model_fdo("Q1234567890123", IMAGE, "model", "1.0", CARD)
+        record["profile"]["episerveModelCard"].pop("sha256")      # reach the JSON checks
+        with pytest.raises(ModelCardUnreadable, match=problem):
+            model_card_of(record, lambda name: stored)
+
+    def test_a_card_file_that_does_not_match_the_checksum_is_reported(self):
+        record, data = build_model_fdo("Q1234567890123", IMAGE, "model", "1.0", CARD)
+        other = data.replace(b"}", b', "x": 1}', 1)
+        with pytest.raises(ModelCardUnreadable, match="checksum"):
+            model_card_of(record, lambda name: other)
+
 
 # ── _do_sync_model ─────────────────────────────────────────────────────────────
 
@@ -373,6 +396,30 @@ class TestDoSyncModel:
             m._do_sync_model("Q1234567890123", "models")
 
         mock_create.assert_not_called()
+
+    @pytest.mark.parametrize("card, problem, missing", [
+        (None, "", True),                              # a placeholder: no card
+        (None, "the record predates the card component", False),   # unknown: extras left alone
+    ])
+    def test_a_card_that_cannot_be_read_is_not_taken_for_a_missing_one(self, card, problem, missing):
+        meta = {"name": "my-model", "docker_image": "", "docker_tag": "1.0", "docker_image_created": "x",
+                "fdo_bytes": b"", "model_card": card, "model_card_bytes": None, "model_card_problem": problem}
+        with patch.object(m, "get_model_metadata", return_value=meta), \
+             patch.object(m, "create_model") as mock_create:
+            m._do_sync_model("Q1234567890123", "models")
+        assert mock_create.call_args.kwargs["model_card_missing"] is missing
+
+    def test_an_unreadable_card_does_not_stop_the_record_from_being_rewritten(self):
+        meta = {"name": "my-model", "docker_image": "ghcr.io/ex/my-model", "docker_tag": "1.0",
+                "docker_image_created": "x", "fdo_bytes": b"", "model_card": None, "model_card_bytes": None,
+                "model_card_problem": "components/model-card.json is not JSON"}
+        fixed = dict(meta, model_card=CARD, model_card_bytes=b"card", model_card_problem="")
+        with patch.object(m, "get_model_metadata", side_effect=[meta, fixed]), \
+             patch.object(m, "ensure_model_fdo") as mock_fdo, \
+             patch.object(m, "create_model") as mock_create:
+            m._do_sync_model("Q1234567890123", "models")
+        mock_fdo.assert_called_once()
+        assert mock_create.call_args.kwargs["model_card"] == CARD
 
     def test_image_created_read_from_registry_with_latest_as_default_tag(self):
         meta = {"name": "my-model", "docker_image": "ghcr.io/ex/my-model", "docker_tag": "",

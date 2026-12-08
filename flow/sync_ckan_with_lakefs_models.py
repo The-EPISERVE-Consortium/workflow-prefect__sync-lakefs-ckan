@@ -29,6 +29,8 @@ def _do_sync_model(model_qid: str, lakefs_models_repo: str, log=print, force_rec
         log(f"{model_qid}: skipping — {e}")
         return
 
+    if meta.get("model_card_problem"):  # the card extras are then left as they are
+        log(f"{model_qid}: model card not read — {meta['model_card_problem']}")
     log(f"{model_qid}: syncing to CKAN...")
     create_model(
         name                  = meta.get("name",                  ""),
@@ -50,7 +52,7 @@ def _do_sync_model(model_qid: str, lakefs_models_repo: str, log=print, force_rec
         paper_doi             = meta.get("paper_doi",             ""),
         model_card            = meta.get("model_card"),
         model_card_bytes      = meta.get("model_card_bytes"),
-        model_card_missing    = meta.get("model_card") is None,
+        model_card_missing    = meta.get("model_card") is None and not meta.get("model_card_problem"),
         force_recreate        = force_recreate,
         created               = meta.get("created",               ""),
     )

@@ -65,7 +65,10 @@ def _do_sync_run(run_id: str, lakefs_run_repo: str, log=print, force_recreate: b
             try:
                 meta = get_model_metadata(model_qid, lakefs_models_repo)
                 card, card_bytes = meta["model_card"], meta["model_card_bytes"]
-                missing = card is None
+                if meta.get("model_card_problem"):  # the card extras are then left as they are
+                    log(f"{run_id}: model card of {model_qid} not read — {meta['model_card_problem']}")
+                else:
+                    missing = card is None
             except Exception as e:  # the card extras are then left as they are
                 log(f"{run_id}: model card of {model_qid} not read — {e}")
         ensure_model(

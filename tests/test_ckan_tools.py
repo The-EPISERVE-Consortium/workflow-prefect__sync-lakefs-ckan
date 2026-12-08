@@ -214,7 +214,7 @@ def test_model_created_extra_is_set_on_create_and_patched_when_missing(monkeypat
     monkeypatch.setattr(ckan_tools, "_ckan_api", lambda action, data: calls.append((action, data)) or {"id": "x"})
     monkeypatch.setattr(ckan_tools, "_ckan_url", lambda: "http://ckan")
     missing = MagicMock(); missing.json.return_value = {"success": False}
-    monkeypatch.setattr(ckan_tools.requests, "get", lambda url: missing)
+    monkeypatch.setattr(ckan_tools.requests, "get", lambda url, **_: missing)
     ckan_tools.create_model("m", "d", "", "img", "latest", "", "", "", "", model_qid="Q1",
                             created="2026-09-02T20:27:56Z")
     (action, data), = [c for c in calls if c[0] == "package_create"]
@@ -224,7 +224,7 @@ def test_model_created_extra_is_set_on_create_and_patched_when_missing(monkeypat
     existing = MagicMock()
     existing.json.return_value = {"success": True, "result": {"notes": "", "url": "", "extras": [
         {"key": "docker_tag", "value": "latest"}]}}
-    monkeypatch.setattr(ckan_tools.requests, "get", lambda url: existing)
+    monkeypatch.setattr(ckan_tools.requests, "get", lambda url, **_: existing)
     ckan_tools.create_model("m", "", "", "img", "latest", "", "", "", "", model_qid="Q1",
                             created="2026-09-02T20:27:56Z")
     (action, data), = calls
@@ -243,7 +243,7 @@ def test_existing_model_image_created_is_updated(monkeypatch):
     existing = MagicMock()
     existing.json.return_value = {"success": True, "result": {"notes": "", "url": "", "extras": [
         {"key": "docker_image_created", "value": ""}]}}
-    monkeypatch.setattr(ckan_tools.requests, "get", lambda url: existing)
+    monkeypatch.setattr(ckan_tools.requests, "get", lambda url, **_: existing)
     ckan_tools.create_model("m", "", "", "img", "latest", "", "", "", "", model_qid="Q1",
                             docker_image_created="2026-10-30T00:45:26Z")
     (action, data), = calls

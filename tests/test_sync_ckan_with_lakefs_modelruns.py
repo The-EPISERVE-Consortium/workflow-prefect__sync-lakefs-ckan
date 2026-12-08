@@ -232,6 +232,23 @@ def test_an_unreadable_card_leaves_the_card_extras_alone():
     assert mock_ensure.call_args.kwargs["model_card_missing"] is False     # unknown, not missing
 
 
+def test_a_record_from_before_the_card_component_leaves_the_card_extras_alone():
+    # model_card_of cannot tell whether such a record has a card: not "no card"
+    metadata = {"model_name": "ct-seg", "model_image": "ghcr.io/example/ct-seg", "docker_tag": "2.1.0",
+                "qid": "Q1748526042817"}
+    meta = {"model_card": None, "model_card_bytes": None,
+            "model_card_problem": "the record predates the card component; the models sync rewrites it"}
+    with patch.object(m, "_ckan_run_exists", return_value=False), \
+         patch.object(m, "get_run_metadata", return_value=metadata), \
+         patch.object(m, "ensure_model_fdo", return_value=("Q0000000000001", b'{"profile": {"name": "ct-seg"}}')), \
+         patch.object(m, "get_model_metadata", return_value=meta), \
+         patch.object(m, "ensure_model") as mock_ensure, \
+         patch.object(m, "create_model_run"):
+        m._do_sync_run("run-001", "model-runs")
+    assert mock_ensure.call_args.kwargs["model_card"] is None
+    assert mock_ensure.call_args.kwargs["model_card_missing"] is False
+
+
 # ── ensure_model ──────────────────────────────────────────────────────────────
 
 class TestEnsureModel:

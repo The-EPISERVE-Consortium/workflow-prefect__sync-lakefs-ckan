@@ -13,6 +13,7 @@ import requests
 from episerve_specs import validate as validate_spec
 
 from tools.ckan_tools import (
+    CKAN_TIMEOUT,
     _ckan_add_preview_view, _ckan_api, _ckan_fetch_raw_dataset, _ckan_headers, _ckan_upload_resource, _ckan_url, _parse_json,
 )
 from tools.lakefs_tools import LAKEFS_BRANCH, _doip_public_base, _lakefs_client
@@ -161,6 +162,7 @@ def _ckan_replace_upload(resource_id: str, filename: str, content: bytes) -> Non
         headers=_ckan_headers(),
         data={"id": resource_id},
         files={"upload": (filename, content, "application/json")},
+        timeout=CKAN_TIMEOUT,
     )
     body = _parse_json(r, "resource_patch (upload)")
     if not body["success"]:

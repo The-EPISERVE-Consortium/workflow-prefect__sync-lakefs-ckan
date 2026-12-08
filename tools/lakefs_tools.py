@@ -13,7 +13,7 @@ from lakefs.exceptions import ObjectNotFoundException
 
 from episerve_specs import validate as validate_spec
 
-from tools.github_tools import get_repo_fdo
+from tools.github_tools import get_repo_card
 from tools.sharding import shard_qid
 
 LAKEFS_BRANCH = "main"
@@ -342,7 +342,7 @@ def ensure_model_fdo(
     """
     Ensure the model's record in the lakeFS models repo matches its model card.
 
-    The card is the model's GitHub repository's fdo.json. It is stored as
+    The card is the model's GitHub repository's model-card.json (formerly fdo.json). It is stored as
     ``components/model-card.json``; the record (FDO spec, kind model) keeps the card's
     general fields and its checksum. A new record is written when none exists (a
     placeholder without a component if the repository has no card). With refresh, an
@@ -360,7 +360,7 @@ def ensure_model_fdo(
         log(f"  model '{model_name}' ({qid}): already in lakeFS models repo.")
         return qid, existing_bytes
 
-    card = get_repo_fdo(docker_image)
+    card = get_repo_card(docker_image)
     if existing_bytes is not None:
         if card is None:
             log(f"  model '{model_name}' ({qid}): in lakeFS models repo, no card in the repository — keeping it.")
@@ -380,7 +380,7 @@ def ensure_model_fdo(
         if card is not None:
             log(f"  model '{model_name}' ({qid}): model card found in the repository.")
         else:
-            log(f"  model '{model_name}' ({qid}): no fdo.json in the repository — writing placeholder.")
+            log(f"  model '{model_name}' ({qid}): no model card in the repository — writing placeholder.")
         message = f"add model fdo for {qid}"
 
     _check_record(record)

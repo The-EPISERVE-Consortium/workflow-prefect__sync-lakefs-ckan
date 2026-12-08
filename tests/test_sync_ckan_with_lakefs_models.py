@@ -106,7 +106,7 @@ def _run(card, files=None, refuse=None, **kwargs):
     branch.refuse = refuse
     with patch("tools.lakefs_tools._lakefs_client"), \
          patch("tools.lakefs_tools.lakefs.Repository") as repo, \
-         patch("tools.lakefs_tools.get_repo_fdo", return_value=card) as fetch:
+         patch("tools.lakefs_tools.get_repo_card", return_value=card) as fetch:
         repo.return_value.branch.return_value = branch
         qid, data = ensure_model_fdo(IMAGE, "model", "1.0", "models", **kwargs)
     branch.fetch = fetch
@@ -352,3 +352,46 @@ class TestDoSyncModel:
         reg.assert_called_once_with("ghcr.io/ex/my-model", "latest")
         assert mock_create.call_args.kwargs["docker_image_created"] == "2026-10-30T00:45:26Z"
 
+
+
+# ── get_repo_card ─────────────────────────────────────────────────────────────
+
+class TestGetRepoCard:
+    def _get(self, answers):
+        """requests.get answering each file name with (status, body)."""
+        calls = []
+
+        def get(url, timeout):
+            calls.append(url.rsplit("/", 1)[1])
+            status, body = answers[url.rsplit("/", 1)[1]]
+            return SimpleNamespace(status_code=status, text=body)
+        return get, calls
+
+    def test_model_card_json_is_read_first(self):
+        from tools import github_tools
+        get, calls = self._get({"model-card.json": (200, '{"name": "new"}'), "fdo.json": (200, '{"name": "old"}')})
+        with patch.object(github_tools.requests, "get", get):
+            assert github_tools.get_repo_card(IMAGE) == {"name": "new"}
+        assert calls == ["model-card.json"]
+
+    def test_fdo_json_is_read_when_the_repository_has_not_renamed_it(self):
+        from tools import github_tools
+        get, calls = self._get({"model-card.json": (404, ""), "fdo.json": (200, '{"name": "old"}')})
+        with patch.object(github_tools.requests, "get", get):
+            assert github_tools.get_repo_card(IMAGE) == {"name": "old"}
+        assert calls == ["model-card.json", "fdo.json"]
+
+    @pytest.mark.parametrize("answers, expected_calls", [
+        ({"model-card.json": (404, ""), "fdo.json": (404, "")}, ["model-card.json", "fdo.json"]),
+        ({"model-card.json": (500, "")}, ["model-card.json"]),      # an error is no reason to read the old name
+    ])
+    def test_no_card_or_an_error_gives_none(self, answers, expected_calls):
+        from tools import github_tools
+        get, calls = self._get(answers)
+        with patch.object(github_tools.requests, "get", get):
+            assert github_tools.get_repo_card(IMAGE) is None
+        assert calls == expected_calls
+
+    def test_only_ghcr_images_have_a_repository(self):
+        from tools import github_tools
+        assert github_tools.get_repo_card("docker.io/x/y") is None

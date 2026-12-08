@@ -459,7 +459,7 @@ def missing_card_extras() -> dict:
     """The CKAN extras of a model whose record has no card (a placeholder): not valid, and why."""
     result = {"spec": "model-card", "valid": False,
               "issues": [{"severity": "error", "path": "",
-                          "message": "the model has no model card (fdo.json in its repository)"}]}
+                          "message": "the model has no model card (model-card.json in its repository)"}]}
     return {"model_card_valid": "false", "model_card_validation": json.dumps(result, ensure_ascii=False)}
 
 
@@ -546,9 +546,9 @@ def create_model(
         if not force_recreate:
             pkg = body["result"]
             patch = {}
-            # Keep the CKAN notes/url in step with the model's fdo.json on every
+            # Keep the CKAN notes/url in step with the model's card on every
             # sync, not just while the notes still hold the placeholder text --
-            # otherwise a description change in fdo.json never reaches CKAN
+            # otherwise a description change in the card never reaches CKAN
             # without a (concurrency-unsafe) force_recreate.
             if description:
                 desired_notes = _model_notes(name, description, model_qid)

@@ -18,7 +18,7 @@ Existing run entries are skipped unless `force_recreate=True`. **`force_recreate
 **File:** `flow/sync_ckan_with_lakefs_models.py`  
 **Deployment:** `sync-ckan-with-lakefs-models` (hourly at :20, `MODELS_SYNC_CRON`)
 
-For each model FDO in the lakeFS repo `models`: fetches the model card (`fdo.json` in the model's GitHub repository `ghcr.io/<owner>/<repo>` → `github.com/<owner>/<repo>`, default branch), stores it as `components/model-card.json` of the model's object and rewrites the record when the card changed (both in one commit), and creates or updates the model's CKAN entry in the group `type-model`.
+For each model FDO in the lakeFS repo `models`: fetches the model card (`model-card.json` in the model's GitHub repository, or `fdo.json`, its former name, while a repository still has that `ghcr.io/<owner>/<repo>` → `github.com/<owner>/<repo>`, default branch), stores it as `components/model-card.json` of the model's object and rewrites the record when the card changed (both in one commit), and creates or updates the model's CKAN entry in the group `type-model`.
 
 The record (`<QID>.fdo.json`) follows the FDO spec, kind model (`episerve_specs` 0.18.0 and later): it names the FDO spec in `conformsTo`, keeps only the card's general fields in its profile (`name`, `description`, `url`, `softwareVersion`, `codeRepository`, `license`) with the card's checksum in `episerveModelCard`, and lists the card as its component with `conformsTo` naming the model-card spec. A record is checked against the FDO spec before it is written. If the card cannot be fetched, the stored record is kept.
 

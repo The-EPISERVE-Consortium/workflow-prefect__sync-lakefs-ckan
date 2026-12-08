@@ -123,7 +123,7 @@ def sync_ckan_with_lakefs(lakefs_run_repo: str = "model-runs", force_recreate: b
       - CKAN: parallel package_delete + package_create of the same model
         descriptor -> "URL already in use" / 500s
     A normal (force_recreate=False) sync already re-syncs a model's CKAN
-    notes/url from its fdo.json whenever any new run of that model is
+    notes/url from its model card whenever any new run of that model is
     registered, so force_recreate is rarely needed. Only use it against a
     stopped scheduler, and expect model-descriptor errors if more than one
     run shares a model. See the git history for a proposed fix (dedupe model

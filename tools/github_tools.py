@@ -69,24 +69,29 @@ def get_image_created(image: str, tag: str) -> str:
         return ""
 
 
-def get_repo_fdo(image: str) -> dict | None:
-    """
-    Fetch fdo.json from the GitHub repository associated with a ghcr.io image.
+# The model card in a model's repository: model-card.json; fdo.json is its former name, still read for
+# repositories that have not renamed it (e.g. archived ones).
+CARD_FILES = ("model-card.json", "fdo.json")
 
-    For ghcr.io/{owner}/{repo}, tries the raw URL
-    https://raw.githubusercontent.com/{owner}/{repo}/HEAD/fdo.json.
-    Returns the parsed dict, or None if not found or on any error.
+
+def get_repo_card(image: str) -> dict | None:
+    """
+    Fetch the model card from the GitHub repository associated with a ghcr.io image.
+
+    For ghcr.io/{owner}/{repo}, reads https://raw.githubusercontent.com/{owner}/{repo}/HEAD/<file>
+    for the files of CARD_FILES in turn; the next one is tried only when a file is not there (404).
+    Returns the parsed dict, or None if there is no card or on any error.
     """
     if not image or not image.startswith("ghcr.io/"):
         return None
     repo_path = image[len("ghcr.io/"):]
     try:
-        r = requests.get(
-            f"https://raw.githubusercontent.com/{repo_path}/HEAD/fdo.json",
-            timeout=10,
-        )
-        if r.status_code == 200:
-            return json.loads(r.text)
+        for name in CARD_FILES:
+            r = requests.get(f"https://raw.githubusercontent.com/{repo_path}/HEAD/{name}", timeout=10)
+            if r.status_code == 200:
+                return json.loads(r.text)
+            if r.status_code != 404:
+                return None
         return None
     except Exception:
         return None

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -84,15 +85,25 @@ class FakeBranch:
         return Obj()
 
     uploaded: list
+    refuse = None             # a commit of another writer that takes the uploads along: "taken" or "lost"
 
     def commit(self, message):
+        if self.refuse:
+            if self.refuse == "taken":
+                self.commits.append(("someone else's commit", list(self.uploaded)))
+                self.uploaded = []
+            raise RuntimeError("predicate failed")
         self.commits.append((message, list(self.uploaded)))
         self.uploaded = []
 
+    def uncommitted(self):
+        return [SimpleNamespace(path=p) for p in self.uploaded]
 
-def _run(card, files=None, **kwargs):
+
+def _run(card, files=None, refuse=None, **kwargs):
     branch = FakeBranch(files)
     branch.uploaded = []
+    branch.refuse = refuse
     with patch("tools.lakefs_tools._lakefs_client"), \
          patch("tools.lakefs_tools.lakefs.Repository") as repo, \
          patch("tools.lakefs_tools.get_repo_fdo", return_value=card) as fetch:
@@ -214,6 +225,42 @@ class TestEnsureModelFdo:
         with patch("tools.lakefs_tools.build_model_fdo", return_value=({"@id": "broken"}, None)):
             with pytest.raises(RuntimeError, match="not valid"):
                 _run(CARD)
+
+
+class TestConcurrentWriters:
+    def test_a_commit_refused_because_another_writer_took_the_files_along_is_done(self):
+        branch, qid, data = _run(CARD, refuse="taken")
+        record_path, card_path = _paths(qid)
+        assert branch.commits == [("someone else's commit", [card_path, record_path])]
+        assert branch.files[record_path] == data
+
+    def test_a_commit_refused_for_another_reason_raises(self):
+        with pytest.raises(RuntimeError, match="predicate failed"):
+            _run(CARD, refuse="lost")
+
+    def test_the_models_of_one_run_write_one_at_a_time(self):
+        import threading
+        import time
+
+        from tools import lakefs_tools
+        inside, most = [0], [0]
+
+        class Slow(FakeBranch):
+            def commit(self, message):
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+                time.sleep(0.02)
+                inside[0] -= 1
+
+        branch = Slow()
+        branch.uploaded = []
+        threads = [threading.Thread(target=lakefs_tools._commit_files, args=(branch, {f"p{i}": b"x"}, "m"))
+                   for i in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert most[0] == 1
 
 
 class TestModelCardOf:

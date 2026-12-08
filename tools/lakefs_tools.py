@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -293,6 +294,34 @@ def _read(branch, path: str) -> bytes | None:
         return None
 
 
+# The models of one flow run are synced in parallel threads; a lakeFS commit takes every uncommitted
+# change of the branch, so one write-and-commit at a time.
+_MODELS_WRITE = threading.Lock()
+
+
+def _commit_files(branch, files: dict[str, bytes], message: str) -> None:
+    """Upload ``files`` (path -> bytes) and commit them in one commit.
+
+    A writer in another process can commit at the same moment; lakeFS then refuses one commit
+    ("predicate failed"), and the other one may have taken these uploads along. That counts as done
+    when every file is committed with these bytes.
+    """
+    with _MODELS_WRITE:
+        # pre_sign=False: upload via the lakeFS API, not a presigned PUT. The SDK
+        # omits Content-Type from the presigned SigV4 signature and Ceph RGW (Squid)
+        # rejects the mismatch with 403 AccessDenied. Same fix as
+        # workflow-prefect__dataset-downloader and workflow-prefect__model-runner.
+        for path, data in files.items():
+            branch.object(path).upload(data=data, content_type="application/json", pre_sign=False)
+        try:
+            branch.commit(message=message)
+        except Exception:
+            pending = {c.path for c in branch.uncommitted()}
+            if not pending & set(files) and all(_read(branch, path) == data for path, data in files.items()):
+                return
+            raise
+
+
 def _check_record(record: dict) -> None:
     """Refuse to write a record the FDO spec rejects."""
     result = validate_spec(record, spec="fdo")
@@ -356,14 +385,9 @@ def ensure_model_fdo(
 
     _check_record(record)
     fdo_bytes = json.dumps(record, indent=2).encode()
-    # pre_sign=False: upload via the lakeFS API, not a presigned PUT. The SDK
-    # omits Content-Type from the presigned SigV4 signature and Ceph RGW (Squid)
-    # rejects the mismatch with 403 AccessDenied. Same fix as
-    # workflow-prefect__dataset-downloader and workflow-prefect__model-runner.
-    if data is not None:
-        branch.object(_card_path(qid)).upload(data=data, content_type="application/json", pre_sign=False)
-    branch.object(path).upload(data=fdo_bytes, content_type="application/json", pre_sign=False)
-    branch.commit(message=message)        # the card and the record in one commit
+    files = {_card_path(qid): data} if data is not None else {}
+    files[path] = fdo_bytes
+    _commit_files(branch, files, message)        # the card and the record in one commit
     log(f"  model '{model_name}' ({qid}): written to lakeFS models repo.")
     return qid, fdo_bytes
 

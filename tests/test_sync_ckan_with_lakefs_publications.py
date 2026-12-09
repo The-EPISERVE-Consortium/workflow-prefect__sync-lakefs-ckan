@@ -197,3 +197,11 @@ def test_the_catalog_lists_only_publication_entries(monkeypatch):
 def test_nothing_to_remove_calls_nothing():
     with patch.object(pub, "catalog_qids", return_value={"Q1"}), patch.object(pub, "_ckan_api") as api:
         assert pub.remove_deleted({"Q1", "Q2"}) == [] and not api.called
+
+
+def test_an_entry_of_another_kind_with_the_same_qid_is_not_overwritten(fdo, record):
+    from tools.ckan_tools import QidCollision
+    meta = metadata(fdo, record)
+    other = {"id": "pkg", "title": "A dataset", "resources": [], "extras": [{"key": "dataset_type", "value": "raw-data"}]}
+    with pytest.raises(QidCollision, match="raw-data"):
+        sync(meta, other)

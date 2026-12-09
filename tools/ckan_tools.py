@@ -316,6 +316,28 @@ def _ckan_delete_raw_dataset(qid: str) -> None:
     _ckan_api("package_delete", {"id": qid.lower()})
 
 
+class QidCollision(RuntimeError):
+    """The QID of an object already belongs to a catalog entry of another kind."""
+
+
+def check_same_kind(current: dict, expected: str, qid: str) -> None:
+    """Refuse to update ``current`` (the entry found for ``qid``) when it is an entry of another kind.
+
+    QIDs of cards, publications, models and datasets come from a hash of a name, in one number space of
+    10^13, so two different names can in theory give the same QID. Updating the entry would overwrite a
+    different object with this one. An entry without ``dataset_type`` is not checked.
+
+    Raises:
+        QidCollision: ``dataset_type`` of the entry is set and is not ``expected``.
+    """
+    extras = {e.get("key"): e.get("value") for e in current.get("extras", [])}
+    kind = extras.get("dataset_type")
+    if kind and kind != expected:
+        raise QidCollision(f"{qid} is already the catalog entry of a {kind} ('{current.get('title', '')}'), "
+                           f"but this is a {expected}: two names give the same QID. Nothing was changed; "
+                           "give the new object another name.")
+
+
 def _ckan_fetch_raw_dataset(qid: str) -> dict | None:
     """Return the CKAN package dict for extras_qid == qid, or None if not found."""
     r = requests.get(

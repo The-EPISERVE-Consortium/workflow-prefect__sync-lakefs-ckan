@@ -370,3 +370,22 @@ def test_a_model_without_a_card_is_marked_as_such_and_its_old_card_extras_go():
     assert extras["docker_tag"] == "latest" and "model_task" not in extras
     assert extras["model_card_valid"] == "false"
     assert "no model card" in json.loads(extras["model_card_validation"])["issues"][0]["message"]
+
+
+# ── two names with the same QID ───────────────────────────────────────────────
+
+def _entry(kind, title="Some entry"):
+    return {"title": title, "extras": ([{"key": "dataset_type", "value": kind}] if kind else [])}
+
+
+def test_an_entry_of_the_same_kind_is_updated():
+    from tools.ckan_tools import check_same_kind
+    check_same_kind(_entry("publication"), "publication", "Q1")
+    check_same_kind(_entry(None), "publication", "Q1")            # no kind recorded: not checked
+    check_same_kind({"title": "x"}, "publication", "Q1")
+
+
+def test_an_entry_of_another_kind_is_not_overwritten():
+    from tools.ckan_tools import QidCollision, check_same_kind
+    with pytest.raises(QidCollision, match="already the catalog entry of a raw-data.*Some entry.*another name"):
+        check_same_kind(_entry("raw-data"), "publication", "Q1")

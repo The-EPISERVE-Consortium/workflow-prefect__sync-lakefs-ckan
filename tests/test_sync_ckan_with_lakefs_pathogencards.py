@@ -273,3 +273,10 @@ def test_an_fdo_naming_an_unknown_version_is_invalid(fdo, card):
     fdo["conformsTo"] = "https://api.episerve.zib.de/schemas/fdo/v9.json"
     result = stored(metadata(fdo, card))
     assert result["valid"] is False and result["issues"][0]["path"].startswith("fdo:")
+
+
+def test_an_entry_of_another_kind_with_the_same_qid_is_not_overwritten(fdo, card):
+    from tools.ckan_tools import QidCollision
+    other = {"id": "pkg", "title": "A dataset", "resources": [], "extras": [{"key": "dataset_type", "value": "raw-data"}]}
+    with pytest.raises(QidCollision, match="raw-data"):
+        sync(metadata(fdo, card), other)

@@ -334,3 +334,10 @@ def test_the_flow_logs_the_outcome_and_the_first_error():
     with patch.object(flow, "read_card", return_value=meta), patch.object(flow, "sync_card", return_value="created"):
         flow._do_sync_scenario_card(PATH, "scenario-cards", log=logged.append)
     assert logged == [f"{QID}: invalid (1 errors, first: pathogen/card: missing)", f"{QID}: created."]
+
+
+def test_an_entry_of_another_kind_with_the_same_qid_is_not_overwritten(fdo, card):
+    from tools.ckan_tools import QidCollision
+    other = {"id": "pkg", "title": "A dataset", "resources": [], "extras": [{"key": "dataset_type", "value": "raw-data"}]}
+    with pytest.raises(QidCollision, match="raw-data"):
+        sync(metadata(fdo, card), other)

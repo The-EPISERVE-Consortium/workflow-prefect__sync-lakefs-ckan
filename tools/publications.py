@@ -13,7 +13,7 @@ import lakefs
 from episerve_specs import keyword_vocabulary
 from episerve_specs import validate as validate_spec
 
-from tools.ckan_tools import _ckan_add_preview_view, _ckan_api, _ckan_fetch_raw_dataset, _ckan_upload_resource
+from tools.ckan_tools import _ckan_add_preview_view, _ckan_api, _ckan_fetch_raw_dataset, _ckan_upload_resource, check_same_kind
 from tools.lakefs_tools import LAKEFS_BRANCH, _doip_public_base, _lakefs_client
 from tools.pathogen_cards import _MAX_ISSUES, _MAX_MESSAGE, _ckan_replace_upload, _record_issues
 
@@ -175,6 +175,8 @@ def sync_record(meta: dict) -> str:
     """
     wanted = package_fields(meta)
     current = _ckan_fetch_raw_dataset(meta["qid"])
+    if current is not None:
+        check_same_kind(current, DATASET_TYPE, meta["qid"])
     if current is None:
         package = _ckan_api("package_create", wanted)
         _ckan_upload_resource(package["id"], "fdo.json", meta["fdo_bytes"], "FDO metadata")

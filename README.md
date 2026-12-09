@@ -45,6 +45,13 @@ Cards are written by hand into the lakeFS repository `pathogen-cards` (`LAKEFS_P
 
 Scenario cards are written through the API server (`episerve scenario-card create`, `put`, ...), which validates them, commits them to the lakeFS repository `scenario-cards` (`LAKEFS_SCENARIO_CARDS_REPO`) and starts this flow after each change. A card is `components/scenario-card.json` of an object whose FDO has `additionalType: scenario-card` and `profile.name` `scenario-card-<scenario.id>`. The flow works like the pathogen cards flow: one CKAN dataset per card in the group `type-scenario-card`, with the card (linked at the commit it was read at) and `fdo.json` as resources, updated when a checksum changes, `[draft]` in the title of a card that is not `published`. Validated are the card (spec `scenario-card`), its FDO (spec `fdo`), that `profile.name` matches the scenario's id, and the pathogen card the scenario pins: it is read from `pathogen-cards` (`LAKEFS_PATHOGEN_CARDS_REPO`) at the pinned commit, its SHA-256 must match, and the records the scenario names must exist, be about the right parameter and fit the scenario's subtype. The result is in `scenario_card_valid` and `scenario_card_validation`. Further extras: `card_status`, `card_version`, `scenario_id`, `start_date`, `data_cutoff`, `purpose`, `location` (`scheme:code`), `pathogen`, `pathogen_card_qid`, `pathogen_card_commit`, `subtype`, `parameters`, `population`, `age_groups` (their number), `initial_states`. The group must exist in CKAN. Run it by hand with `./run_locally.sh --sync-scenario-cards`.
 
+### `sync_ckan_with_lakefs_publications` — publications
+
+**File:** `flow/sync_ckan_with_lakefs_publications.py`  
+**Deployment:** `sync-ckan-with-lakefs-publications` (hourly at :45, `PUBLICATIONS_SYNC_CRON`)
+
+Publications are written through the API server (`episerve publication add`, `import-doi`, ...), which validates them, commits them to the lakeFS repository `publications` (`LAKEFS_PUBLICATIONS_REPO`) and starts this flow after each change. A publication is `components/publication.json` of an object whose FDO has `additionalType: publication` and `profile.name` `publication-<publication.id>`. One CKAN dataset per publication in the group `type-publication`, with the record (linked at the commit it was read at) and `fdo.json` as resources. A publication has no status. Validated are the record (spec `publication`, including its keywords against the controlled vocabulary), its FDO (spec `fdo`) and that `profile.name` matches the publication's id; the result is in `publication_valid` and `publication_validation`. The keywords become CKAN tags (the English label of each term), so the tag facet and tag search work; their ids are in the extra `keywords`. Further extras: `record_version`, `publication_id`, `authors`, `year`, `publication_type`, `venue`, `doi`. The group must exist in CKAN. Run it by hand with `./run_locally.sh --sync-publications`.
+
 ### `sync_ckan_with_lakefs_dataprocessed` — processed datasets
 
 **File:** `flow/sync_ckan_with_lakefs_dataprocessed.py`  
@@ -62,11 +69,13 @@ flow/
   sync_ckan_with_lakefs_models.py         # models (model cards) → lakeFS models + CKAN (group type-model)
   sync_ckan_with_lakefs_pathogencards.py  # pathogen cards → CKAN (group type-pathogen-card)
   sync_ckan_with_lakefs_scenariocards.py  # scenario cards → CKAN (group type-scenario-card)
+  sync_ckan_with_lakefs_publications.py   # publications → CKAN (group type-publication)
 tools/
   ckan_tools.py      # CKAN API helpers
   lakefs_tools.py    # lakeFS listing and metadata reading
   pathogen_cards.py  # reading pathogen cards and their CKAN entries
   scenario_cards.py  # reading scenario cards, checking their pinned pathogen card, and their CKAN entries
+  publications.py    # reading publications and their CKAN entries (keywords as tags)
   sharding.py        # QID sharding logic
 tests/               # pytest unit tests
 deploy.py            # creates/updates the six Prefect deployments

@@ -20,6 +20,7 @@ from flow.sync_ckan_with_lakefs_models import sync_ckan_with_lakefs_models
 from flow.sync_ckan_with_lakefs_pathogencards import sync_ckan_with_lakefs_pathogencards
 from flow.sync_ckan_with_lakefs_scenariocards import sync_ckan_with_lakefs_scenariocards
 from flow.sync_ckan_with_lakefs_publications import sync_ckan_with_lakefs_publications
+from flow.sync_ckan_with_lakefs_citations import sync_ckan_with_lakefs_citations
 
 GITHUB_REPO_URL = "https://github.com/The-EPISERVE-Consortium/workflow-prefect__sync-lakefs-ckan"
 DOCKER_IMAGE    = "ghcr.io/the-episerve-consortium/sync-ckan-with-lakefs:latest"
@@ -139,4 +140,17 @@ if __name__ == "__main__":
             "lakefs_publications_repo": os.getenv("LAKEFS_PUBLICATIONS_REPO", "publications"),
         },
         cron=os.getenv("PUBLICATIONS_SYNC_CRON", "45 * * * *"),
+    )
+
+    sync_ckan_with_lakefs_citations.from_source(
+        source=source,
+        entrypoint="flow/sync_ckan_with_lakefs_citations.py:sync_ckan_with_lakefs_citations",
+    ).deploy(
+        name=os.getenv("DEPLOYMENT_NAME_CITATIONS", "sync-ckan-with-lakefs-citations"),
+        work_pool_name=WORK_POOL_NAME,
+        job_variables={
+            "image": DOCKER_IMAGE,
+            "image_pull_policy": "Always",
+        },
+        cron=os.getenv("CITATIONS_SYNC_CRON", "50 * * * *"),
     )

@@ -767,7 +767,8 @@ class TestTouchRawDatasetModifiedIfChanged:
             )
 
         assert result is True
-        mock_post.assert_called_once()
+        # a read of the current extras (to keep the citation index), then the patch
+        assert [c.args[0].rsplit("/", 1)[1] for c in mock_post.call_args_list] == ["package_show", "package_patch"]
 
     def test_raises_when_dataset_not_found(self):
         mock_resp = MagicMock()

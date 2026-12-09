@@ -119,7 +119,12 @@ def backfill_markdown_previews(apply: bool = False) -> list[dict]:
     return backfill_text_previews(apply=apply, formats=('MD', 'MARKDOWN'))
 
 
-def _ckan_api(action: str, payload: dict) -> dict:
+# Extras the citations flow owns (tools/citations.py): which publications an entry cites, and which entries
+# cite a publication. A package_patch replaces the whole extras list, so every other flow's patch carries them over.
+INDEX_EXTRAS = ("cites_publications", "cited_by")
+
+
+def _post(action: str, payload: dict) -> dict:
     r = requests.post(
         f"{_ckan_url()}/api/3/action/{action}",
         headers=_ckan_headers(),
@@ -130,6 +135,21 @@ def _ckan_api(action: str, payload: dict) -> dict:
     if not body["success"]:
         raise RuntimeError(f"CKAN {action} failed: {body['error']}")
     return body["result"]
+
+
+def _ckan_api(action: str, payload: dict, *, keep_index: bool = True) -> dict:
+    """Call a CKAN action. A ``package_patch`` that sets ``extras`` keeps the current ``INDEX_EXTRAS``.
+
+    Args:
+        keep_index: False only for the citations flow, which sets those extras itself.
+    """
+    if keep_index and action == "package_patch" and "extras" in payload and payload.get("id"):
+        sent = {e.get("key") for e in payload["extras"]}
+        if not set(INDEX_EXTRAS) <= sent:
+            current = _post("package_show", {"id": payload["id"]}).get("extras", [])
+            kept = [e for e in current if e.get("key") in INDEX_EXTRAS and e.get("key") not in sent and e.get("value")]
+            payload = {**payload, "extras": list(payload["extras"]) + kept}
+    return _post(action, payload)
 
 
 def _ckan_upload_resource(pkg_id: str, filename: str, content: bytes, description: str) -> None:

@@ -45,6 +45,13 @@ Cards are written by hand into the lakeFS repository `pathogen-cards` (`LAKEFS_P
 
 Scenario cards are written through the API server (`episerve scenario-card create`, `put`, ...), which validates them, commits them to the lakeFS repository `scenario-cards` (`LAKEFS_SCENARIO_CARDS_REPO`) and starts this flow after each change. A card is `components/scenario-card.json` of an object whose FDO has `additionalType: scenario-card` and `profile.name` `scenario-card-<scenario.id>`. The flow works like the pathogen cards flow: one CKAN dataset per card in the group `type-scenario-card`, with the card (linked at the commit it was read at) and `fdo.json` as resources, updated when a checksum changes, `[draft]` in the title of a card that is not `published`. Validated are the card (spec `scenario-card`), its FDO (spec `fdo`), that `profile.name` matches the scenario's id, and the pathogen card the scenario pins: it is read from `pathogen-cards` (`LAKEFS_PATHOGEN_CARDS_REPO`) at the pinned commit, its SHA-256 must match, and the records the scenario names must exist, be about the right parameter and fit the scenario's subtype. The result is in `scenario_card_valid` and `scenario_card_validation`. Further extras: `card_status`, `card_version`, `scenario_id`, `start_date`, `data_cutoff`, `purpose`, `location` (`scheme:code`), `pathogen`, `pathogen_card_qid`, `pathogen_card_commit`, `subtype`, `parameters`, `population`, `age_groups` (their number), `initial_states`. The group must exist in CKAN. Run it by hand with `./run_locally.sh --sync-scenario-cards`.
 
+### `sync_ckan_with_lakefs_citations` — which resources cite which publications
+
+**File:** `flow/sync_ckan_with_lakefs_citations.py`  
+**Deployment:** `sync-ckan-with-lakefs-citations` (hourly at :50, `CITATIONS_SYNC_CRON`)
+
+The link belongs to the resource, never to the publication: `profile.citation` of a resource's FDO lists the DOIs it cites (`episerve_specs` 0.24.0), and a pathogen card also cites the DOIs of its records (`records[].source.doi`). A publication's QID follows from its DOI (`publication-<doi_id>`), so a resource can cite a paper that is not in the catalog yet. The flow reads the FDOs of `data-processed`, `model-runs`, `benchmarks`, `models`, `pathogen-cards` and `scenario-cards` and writes a derived index into CKAN as two extras, comma separated QIDs: `cites_publications` on the citing entry and `cited_by` on the publication. Entries that no longer cite anything are cleared; entries missing from CKAN are skipped. After a CKAN wipe, run the other sync flows and then this one: the index returns, since it only comes from lakeFS. The other flows keep these two extras when they patch an entry (`INDEX_EXTRAS` in `tools/ckan_tools.py`).
+
 ### `sync_ckan_with_lakefs_publications` — publications
 
 **File:** `flow/sync_ckan_with_lakefs_publications.py`  
@@ -70,12 +77,14 @@ flow/
   sync_ckan_with_lakefs_pathogencards.py  # pathogen cards → CKAN (group type-pathogen-card)
   sync_ckan_with_lakefs_scenariocards.py  # scenario cards → CKAN (group type-scenario-card)
   sync_ckan_with_lakefs_publications.py   # publications → CKAN (group type-publication)
+  sync_ckan_with_lakefs_citations.py      # citation index (cites_publications, cited_by) from the FDOs
 tools/
   ckan_tools.py      # CKAN API helpers
   lakefs_tools.py    # lakeFS listing and metadata reading
   pathogen_cards.py  # reading pathogen cards and their CKAN entries
   scenario_cards.py  # reading scenario cards, checking their pinned pathogen card, and their CKAN entries
   publications.py    # reading publications and their CKAN entries (keywords as tags)
+  citations.py       # the citation index: which resources cite which publications
   sharding.py        # QID sharding logic
 tests/               # pytest unit tests
 deploy.py            # creates/updates the six Prefect deployments

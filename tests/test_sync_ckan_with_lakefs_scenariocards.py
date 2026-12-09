@@ -195,7 +195,21 @@ def sync(meta, current):
 def registered(meta):
     return {**sc.package_fields(meta), "id": "pkg", "resources": [
         {"id": "fdo-res", "name": "fdo.json"},
-        {"id": "card-res", **sc.card_resource(meta)}]}
+        {"id": "card-res", **sc.card_resource(meta)},
+        *([{"id": "pdf-res", **sc.document_resource(meta)}] if meta["document"] else [])]}
+
+
+PDF_SHA = "b" * 64
+
+
+def with_pdf(fdo, card, title="Scenario report"):
+    fdo = json.loads(json.dumps(fdo))
+    fdo["kernel"]["fdo:hasComponent"].append({"@id": "components/scenario-description.pdf",
+                                              "componentId": "scenario-description.pdf",
+                                              "mediaType": "application/pdf", "sha256": PDF_SHA})
+    card = json.loads(json.dumps(card))
+    card["scenario"]["document"] = {"component": "scenario-description.pdf", "title": title}
+    return fdo, card
 
 
 def test_a_new_scenario_is_created_with_pinned_resources(fdo, card):
@@ -224,6 +238,52 @@ def test_an_edited_scenario_is_updated(fdo, card):
     assert outcome == "updated"
     assert [c[0] for c in calls] == ["package_patch", "resource_patch"]
     assert extras(calls[0][1])["card_version"] == "0.2.0"
+
+
+def test_a_scenario_without_a_pdf_has_no_document(fdo, card):
+    assert metadata(fdo, card)["document"] is None
+
+
+def test_the_pdf_is_a_resource_linked_at_the_commit(fdo, card):
+    fdo, card = with_pdf(fdo, card)
+    meta = metadata(fdo, card)
+    assert meta["document"] == {"title": "Scenario report", "checksum": PDF_SHA}
+    outcome, calls, _, _ = sync(meta, None)
+    assert outcome == "created" and [c[0] for c in calls] == ["package_create", "resource_create", "resource_create"]
+    pdf = calls[2][1]
+    assert pdf["name"] == "scenario-description.pdf" and pdf["format"] == "PDF" and pdf["hash"] == PDF_SHA
+    assert pdf["url"] == f"https://doip.test/doip/retrieve/{QID}/scenario-description.pdf?version={COMMIT}"
+    assert "Scenario report" in pdf["description"] and "may differ from the card" in pdf["description"]
+
+
+def test_a_pdf_the_card_does_not_name_is_not_registered(fdo, card):
+    fdo, _ = with_pdf(fdo, card)
+    assert metadata(fdo, card)["document"] is None
+
+
+def test_an_unchanged_pdf_writes_nothing(fdo, card):
+    fdo, card = with_pdf(fdo, card)
+    current = registered(metadata(fdo, card))
+    later = sc.card_metadata(json.dumps(fdo).encode(), json.dumps(card).encode(), "c" * 64, read=store(STORE))
+    assert sync(later, current)[:2] == ("unchanged", [])
+
+
+def test_a_pdf_added_replaced_and_removed(fdo, card):
+    current = registered(metadata(fdo, card))
+    with_file_fdo, with_file_card = with_pdf(fdo, card)
+    meta = metadata(with_file_fdo, with_file_card)
+    outcome, calls, _, _ = sync(meta, current)
+    assert outcome == "updated" and ("resource_create", ) == tuple(c[0] for c in calls if c[0] == "resource_create")
+
+    current = registered(meta)
+    new_fdo, _ = with_pdf(fdo, card)
+    new_fdo["kernel"]["fdo:hasComponent"][-1]["sha256"] = "d" * 64
+    replaced = metadata(new_fdo, with_file_card)
+    outcome, calls, _, _ = sync(replaced, current)
+    assert outcome == "updated" and [c[0] for c in calls if c[1].get("id") == "pdf-res"] == ["resource_patch"]
+
+    outcome, calls, _, _ = sync(metadata(fdo, card), current)
+    assert outcome == "updated" and ("resource_delete", {"id": "pdf-res"}) in calls
 
 
 # ── flow ──────────────────────────────────────────────────────────────────────

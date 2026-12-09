@@ -21,6 +21,7 @@ from tools.sharding import shard_qid
 
 GROUP = "type-scenario-card"
 DATASET_TYPE = "scenario-card"
+DOCUMENT_FILE = "scenario-description.pdf"
 CARD_FILE = "scenario-card.json"
 PATHOGEN_CARD_FILE = "pathogen-card.json"
 NAME_PREFIX = "scenario-card-"
@@ -95,6 +96,16 @@ def _pathogen_name(section: dict, pathogen_card: dict | None) -> str:
     return _text(section.get("name"))
 
 
+def _document(fdo: dict, scenario: dict, commit: str) -> dict | None:
+    """The PDF of the card: its title and checksum, or None when the record lists none (or the card names none)."""
+    component = next((c for c in _list(_dict(fdo.get("kernel")).get("fdo:hasComponent"))
+                      if isinstance(c, dict) and c.get("componentId") == DOCUMENT_FILE), None)
+    named = _dict(scenario.get("document"))
+    if component is None or not named:
+        return None
+    return {"title": _text(named.get("title")), "checksum": _text(component.get("sha256")) or commit}
+
+
 def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str, read=None,
                   pathogen_cards_repo: str = "pathogen-cards") -> dict:
     """What CKAN shows about a scenario card.
@@ -120,6 +131,7 @@ def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str, read=None,
     location = _dict(scenario.get("location"))
     count = population.get("count")
     return {
+        "document":       _document(fdo, scenario, commit),
         "qid":            fdo.get("@id", ""),
         "name":           profile.get("display_name", "") or profile.get("name", ""),
         "description":    profile.get("description", ""),
@@ -208,6 +220,19 @@ def card_resource(meta: dict) -> dict:
     }
 
 
+def document_resource(meta: dict) -> dict:
+    """The PDF of the card as a CKAN resource, linked at the commit it was read at."""
+    document = meta["document"]
+    return {
+        "name": DOCUMENT_FILE,
+        "url": f"{_doip_public_base()}/doip/retrieve/{meta['qid']}/{DOCUMENT_FILE}?version={meta['commit']}",
+        "format": "PDF",
+        "hash": document["checksum"],
+        "description": "Scenario description (PDF)" + (f": {document['title']}" if document["title"] else "")
+                       + ". Written separately by the authors; it may differ from the card.",
+    }
+
+
 def _add_card_resource(package_id: str, meta: dict) -> None:
     _ckan_add_preview_view(_ckan_api("resource_create", {"package_id": package_id, **card_resource(meta)}))
 
@@ -224,6 +249,8 @@ def sync_card(meta: dict) -> str:
         package = _ckan_api("package_create", wanted)
         _ckan_upload_resource(package["id"], "fdo.json", meta["fdo_bytes"], "FDO metadata")
         _add_card_resource(package["id"], meta)
+        if meta["document"]:
+            _ckan_api("resource_create", {"package_id": package["id"], **document_resource(meta)})
         return "created"
 
     resources = {r.get("name"): r for r in current.get("resources", [])}
@@ -233,7 +260,10 @@ def sync_card(meta: dict) -> str:
     package_changed = old != new or any(current.get(f) != wanted[f] for f in fields)
     card, fdo = resources.get(CARD_FILE), resources.get("fdo.json")
     card_changed = card is None or card.get("hash") != meta["card_checksum"]
-    if not package_changed and not card_changed and fdo is not None:
+    pdf, wanted_pdf = resources.get(DOCUMENT_FILE), document_resource(meta) if meta["document"] else None
+    pdf_changed = (pdf is not None) != (wanted_pdf is not None) or (
+        pdf is not None and (pdf.get("hash"), pdf.get("description")) != (wanted_pdf["hash"], wanted_pdf["description"]))
+    if not package_changed and not card_changed and not pdf_changed and fdo is not None:
         return "unchanged"
 
     if fdo is None:
@@ -246,4 +276,11 @@ def sync_card(meta: dict) -> str:
         _add_card_resource(current["id"], meta)
     elif card_changed:
         _ckan_api("resource_patch", {"id": card["id"], **card_resource(meta)})
+    if pdf_changed:
+        if wanted_pdf is None:
+            _ckan_api("resource_delete", {"id": pdf["id"]})
+        elif pdf is None:
+            _ckan_api("resource_create", {"package_id": current["id"], **wanted_pdf})
+        else:
+            _ckan_api("resource_patch", {"id": pdf["id"], **wanted_pdf})
     return "updated"

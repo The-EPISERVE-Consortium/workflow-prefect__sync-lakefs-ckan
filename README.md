@@ -48,7 +48,7 @@ Scenario cards are written through the API server (`episerve scenario-card creat
 ### `sync_ckan_with_lakefs_citations` — which resources cite which publications
 
 **File:** `flow/sync_ckan_with_lakefs_citations.py`  
-**Deployment:** `sync-ckan-with-lakefs-citations` (hourly at :50, `CITATIONS_SYNC_CRON`)
+**Deployment:** `sync-ckan-with-lakefs-citations` (hourly at :50, `CITATIONS_SYNC_CRON`; the API server also schedules a run three minutes after each change to a pathogen card or a publication, unless one is due about then)
 
 The link belongs to the resource, never to the publication: `profile.citation` of a resource's FDO lists the DOIs it cites (`episerve_specs` 0.24.0), and a pathogen card also cites the DOIs of its records (`records[].source.doi`). A publication's QID follows from its DOI (`publication-<doi_id>`), so a resource can cite a paper that is not in the catalog yet. The flow reads the FDOs of `data-processed`, `model-runs`, `benchmarks`, `models`, `pathogen-cards` and `scenario-cards` and writes a derived index into CKAN as two extras, comma separated QIDs: `cites_publications` on the citing entry and `cited_by` on the publication. Entries that no longer cite anything are cleared; entries missing from CKAN are skipped. After a CKAN wipe, run the other sync flows and then this one: the index returns, since it only comes from lakeFS. The other flows keep these two extras when they patch an entry (`INDEX_EXTRAS` in `tools/ckan_tools.py`).
 

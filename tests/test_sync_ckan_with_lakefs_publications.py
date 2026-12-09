@@ -1,10 +1,12 @@
 """Publications are registered in CKAN with their keywords as tags, and kept up to date."""
 
+import copy
 import json
 from importlib import resources
 from unittest.mock import patch
 
 import pytest
+from episerve_specs import apply_publication_record
 
 import flow.sync_ckan_with_lakefs_publications as flow
 from tools import publications as pub
@@ -35,9 +37,13 @@ def fdo():
     return example("fdo", "publication.json")
 
 
-def metadata(fdo, record):
-    content = record if isinstance(record, bytes) else json.dumps(record).encode()
-    return pub.record_metadata(json.dumps(fdo).encode(), content, COMMIT)
+def with_record(fdo, record):
+    """The FDO with the content of the record in its profile."""
+    return apply_publication_record(copy.deepcopy(fdo), record)
+
+
+def metadata(fdo, record, commit=COMMIT):
+    return pub.record_metadata(json.dumps(with_record(fdo, record)).encode(), commit)
 
 
 def extras(payload):
@@ -53,7 +59,7 @@ def test_package_describes_the_publication(fdo, record):
     package = pub.package_fields(meta)
     assert package["name"] == QID.lower()
     assert package["title"] == record["publication"]["title"]
-    assert package["notes"] == fdo["profile"]["description"]       # the citation; the abstract is an extra
+    assert package["notes"] == with_record(fdo, record)["profile"]["description"]       # the citation; the abstract is an extra
     assert package["groups"] == [{"name": "type-publication"}]
     assert package["url"] == "https://doi.org/10.0000/invented.1"
     assert sorted(t["name"] for t in package["tags"]) == ["Compartmental model", "Forecasting", "Influenza"]
@@ -74,19 +80,21 @@ def test_there_is_no_draft_label(fdo, record):
 def test_an_unknown_keyword_makes_it_invalid_and_is_not_a_tag(fdo, record):
     record["keywords"] = ["influenza", "astrology"]
     meta = metadata(fdo, record)
-    assert [p for p, _ in errors(meta)] == ["keywords/1"]
+    assert [p for p, _ in errors(meta)] == ["fdo: profile/keywords/1"]
     assert [t["name"] for t in pub.package_fields(meta)["tags"]] == ["Influenza"]
 
 
-def test_the_fdo_is_named_after_the_publication_id(fdo, record):
+def test_the_fdo_is_named_after_the_doi(fdo, record):
     record["publication"]["id"] = "another-id"
-    record["publication"]["doi"] = None
-    assert "fdo: profile/name" in [p for p, _ in errors(metadata(fdo, record))]
+    assert any("the id is" in m for _, m in errors(metadata(fdo, record)))
 
 
-@pytest.mark.parametrize("content", [b"not json", b"[1, 2]"])
-def test_a_broken_record_does_not_break_the_sync(fdo, content):
-    meta = metadata(fdo, content)
+@pytest.mark.parametrize("damage", [lambda p: p.pop("headline"), lambda p: p.update(author="x"),
+                                    lambda p: p.update(datePublished=2024, isPartOf="x", identifier=3)])
+def test_a_broken_profile_does_not_break_the_sync(fdo, record, damage):
+    broken = with_record(fdo, record)
+    damage(broken["profile"])
+    meta = pub.record_metadata(json.dumps(broken).encode(), COMMIT)
     assert meta["validation"]["valid"] is False
     assert pub.package_fields(meta)["title"]
 
@@ -100,21 +108,21 @@ def sync(meta, current):
 
     with patch.object(pub, "_ckan_fetch_raw_dataset", return_value=current), patch.object(pub, "_ckan_api", side_effect=api), \
          patch.object(pub, "_ckan_upload_resource") as upload, patch.object(pub, "_ckan_replace_upload") as replace, \
-         patch.object(pub, "_ckan_add_preview_view"):
+         patch.object(pub, "_ckan_ignored", create=True):
         outcome = pub.sync_record(meta)
     return outcome, calls, upload, replace
 
 
 def registered(meta):
     return {**pub.package_fields(meta), "id": "pkg", "resources": [
-        {"id": "fdo-res", "name": "fdo.json"}, {"id": "rec-res", **pub.record_resource(meta)}]}
+        {"id": "fdo-res", "name": "fdo.json"}]}
 
 
 def test_a_new_publication_is_created(fdo, record):
     outcome, calls, upload, _ = sync(metadata(fdo, record), None)
     assert outcome == "created"
-    assert [a for a, _ in calls] == ["package_create", "resource_create"]
-    assert calls[1][1]["url"] == f"https://doip.test/doip/retrieve/{QID}/publication.json?version={COMMIT}"
+    assert [a for a, _ in calls] == ["package_create"]
+    assert extras(calls[0][1])["lakefs_commit"] == COMMIT
     upload.assert_called_once()
 
 
@@ -136,7 +144,6 @@ def test_changed_keywords_update_the_tags(fdo, record):
     patch_call = dict(calls)["package_patch"]
     assert patch_call["tags"] == [{"name": "Vaccination"}]
     assert extras(patch_call)["keywords"] == "vaccination"
-    assert "resource_patch" in dict(calls)
 
 
 def test_the_flow_skips_what_is_not_a_publication():
@@ -205,3 +212,27 @@ def test_an_entry_of_another_kind_with_the_same_qid_is_not_overwritten(fdo, reco
     other = {"id": "pkg", "title": "A dataset", "resources": [], "extras": [{"key": "dataset_type", "value": "raw-data"}]}
     with pytest.raises(QidCollision, match="raw-data"):
         sync(meta, other)
+
+
+def test_a_newer_commit_alone_does_not_touch_the_entry(fdo, record):
+    registered_entry = registered(metadata(fdo, record, "b" * 64))
+    outcome, calls, upload, replace = sync(metadata(fdo, record), registered_entry)
+    assert outcome == "unchanged" and not calls
+
+
+def test_the_old_record_resource_is_removed(fdo, record):
+    meta = metadata(fdo, record)
+    entry = registered(meta)
+    entry["resources"].append({"id": "old-res", "name": "publication.json"})
+    outcome, calls, _, _ = sync(meta, entry)
+    assert outcome == "updated" and calls == [("resource_delete", {"id": "old-res"})]
+
+
+def test_a_changed_abstract_moves_the_commit(fdo, record):
+    old = metadata(fdo, record)
+    record["publication"]["abstract"] = "A new abstract."
+    outcome, calls, _, replace = sync(metadata(fdo, record, "c" * 64), registered(old))
+    patch_call = dict(calls)["package_patch"]
+    assert outcome == "updated" and extras(patch_call)["lakefs_commit"] == "c" * 64
+    assert extras(patch_call)["abstract"] == "A new abstract."
+    replace.assert_called_once()                    # the FDO resource follows

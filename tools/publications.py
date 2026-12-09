@@ -1,7 +1,7 @@
 """Publications: read them from lakeFS and keep their CKAN entries up to date.
 
-A publication is edited in place (``components/publication.json``), so an existing entry is updated
-when the record or its FDO changed. A publication has no status. Its keywords come from the controlled
+A publication is one file, ``<QID>.fdo.json``, whose profile holds the content (spec 0.25.0); it is edited in
+place, so an existing entry is updated when the FDO changed. A publication has no status. Its keywords come from the controlled
 vocabulary of the publication spec; each one is a CKAN tag (the English label) and the ids are an extra.
 """
 
@@ -10,16 +10,16 @@ import json
 
 import lakefs
 
-from episerve_specs import keyword_vocabulary
+from episerve_specs import keyword_vocabulary, publication_record
 from episerve_specs import validate as validate_spec
 
-from tools.ckan_tools import _ckan_add_preview_view, _ckan_api, _ckan_fetch_raw_dataset, _ckan_upload_resource, check_same_kind
+from tools.ckan_tools import _ckan_api, _ckan_fetch_raw_dataset, _ckan_upload_resource, check_same_kind
 from tools.lakefs_tools import LAKEFS_BRANCH, _doip_public_base, _lakefs_client
 from tools.pathogen_cards import _MAX_ISSUES, _MAX_MESSAGE, _ckan_replace_upload, _record_issues
 
 GROUP = "type-publication"
 DATASET_TYPE = "publication"
-RECORD_FILE = "publication.json"
+RECORD_FILE = "publication.json"      # the component of the layout before 0.25.0; its CKAN resource is removed
 NAME_PREFIX = "publication-"
 
 
@@ -35,21 +35,10 @@ def _text(value) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _name_issues(record, fdo) -> list[dict]:
-    """``profile.name`` is ``publication-<publication.id>``: the QID follows from the publication's id."""
-    ident = _dict(_dict(record).get("publication")).get("id")
-    name = _dict(_dict(fdo).get("profile")).get("name")
-    if not isinstance(ident, str) or not isinstance(name, str) or name == NAME_PREFIX + ident:
-        return []
-    return [{"severity": "error", "path": "fdo: profile/name",
-             "message": f"is {name!r}, but the publication's id is {ident!r}: expected {NAME_PREFIX + ident!r}"}]
-
-
-def _validation(record, fdo) -> dict:
-    """The validation result of a record and its FDO, short enough for an extra."""
-    result = validate_spec(record, spec="publication").to_dict()
-    issues = _record_issues(fdo) + _name_issues(record, fdo) + result["issues"]
-    result["valid"] = not any(issue["severity"] == "error" for issue in issues)
+def _validation(fdo) -> dict:
+    """The validation result of a publication's FDO (its content is checked with the FDO), short enough for an extra."""
+    issues = _record_issues(fdo)
+    result = {"spec": "fdo", "valid": not any(issue["severity"] == "error" for issue in issues)}
     issues = sorted(issues, key=lambda issue: issue["severity"] != "error")
     result["issues"] = [{k: str(v)[:_MAX_MESSAGE] for k, v in issue.items()} for issue in issues[:_MAX_ISSUES]]
     if len(issues) > _MAX_ISSUES:
@@ -57,21 +46,16 @@ def _validation(record, fdo) -> dict:
     return result
 
 
-def record_metadata(fdo_bytes: bytes, record_bytes: bytes, commit: str) -> dict:
+def record_metadata(fdo_bytes: bytes, commit: str) -> dict:
     """What CKAN shows about a publication.
 
     Args:
-        fdo_bytes: The object's ``.fdo.json``.
-        record_bytes: Its ``components/publication.json``; may be invalid.
-        commit: The lakeFS commit both were read at.
+        fdo_bytes: The object's ``.fdo.json``; its profile holds the content and may be invalid.
+        commit: The lakeFS commit it was read at.
     """
     fdo = json.loads(fdo_bytes)
     profile = _dict(fdo.get("profile"))
-    try:
-        record = json.loads(record_bytes)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        record = None
-    document = _dict(record)
+    document = publication_record(fdo)
     publication = _dict(document.get("publication"))
     vocabulary = keyword_vocabulary()
     keywords = [k for k in _list(document.get("keywords")) if isinstance(k, str)]
@@ -86,7 +70,6 @@ def record_metadata(fdo_bytes: bytes, record_bytes: bytes, commit: str) -> dict:
         "modified":       _dict(fdo.get("kernel")).get("modified", ""),
         "commit":         commit,
         "fdo_bytes":      fdo_bytes,
-        "record_checksum": hashlib.sha256(record_bytes).hexdigest(),
         "record_version": _text(document.get("version")),
         "publication_id": _text(publication.get("id")),
         "title":          _text(publication.get("title")),
@@ -99,7 +82,7 @@ def record_metadata(fdo_bytes: bytes, record_bytes: bytes, commit: str) -> dict:
         "abstract":       _text(publication.get("abstract")),
         "keywords":       ",".join(keywords),
         "tags":           [vocabulary[k]["label"]["en"] for k in keywords if k in vocabulary],
-        "validation":     _validation(record, fdo),
+        "validation":     _validation(fdo),
     }
 
 
@@ -116,12 +99,11 @@ def read_record(fdo_path: str, repository: str) -> dict | None:
     fdo_bytes = read(fdo_path)
     if _dict(json.loads(fdo_bytes).get("profile")).get("additionalType") != DATASET_TYPE:
         return None
-    folder = fdo_path.rsplit("/", 1)[0]
-    return record_metadata(fdo_bytes, read(f"{folder}/components/{RECORD_FILE}"), commit)
+    return record_metadata(fdo_bytes, commit)
 
 
 _EXTRAS = ("record_version", "publication_id", "authors", "year", "publication_type", "venue", "doi", "keywords",
-           "abstract", "record_checksum")
+           "abstract")
 
 
 def package_fields(meta: dict) -> dict:
@@ -133,6 +115,7 @@ def package_fields(meta: dict) -> dict:
         "additional_type": DATASET_TYPE,
         "access": meta["access"] or "open",
         **{key: meta[key] for key in _EXTRAS},
+        "lakefs_commit": meta["commit"],        # the version the catalog shows; only moves when the FDO changes
         "fdo_checksum": hashlib.sha256(meta["fdo_bytes"]).hexdigest(),
         "publication_valid": "true" if meta["validation"]["valid"] else "false",
         "publication_validation": json.dumps(meta["validation"], ensure_ascii=False),
@@ -152,21 +135,6 @@ def package_fields(meta: dict) -> dict:
     return fields
 
 
-def record_resource(meta: dict) -> dict:
-    """The record as a CKAN resource, linked at the commit it was read at."""
-    return {
-        "name": RECORD_FILE,
-        "url": f"{_doip_public_base()}/doip/retrieve/{meta['qid']}/{RECORD_FILE}?version={meta['commit']}",
-        "format": "JSON",
-        "hash": meta["record_checksum"],
-        "description": "Publication metadata",
-    }
-
-
-def _add_record_resource(package_id: str, meta: dict) -> None:
-    _ckan_add_preview_view(_ckan_api("resource_create", {"package_id": package_id, **record_resource(meta)}))
-
-
 def sync_record(meta: dict) -> str:
     """Create or update the CKAN entry of a publication.
 
@@ -180,19 +148,18 @@ def sync_record(meta: dict) -> str:
     if current is None:
         package = _ckan_api("package_create", wanted)
         _ckan_upload_resource(package["id"], "fdo.json", meta["fdo_bytes"], "FDO metadata")
-        _add_record_resource(package["id"], meta)
         return "created"
 
     resources = {r.get("name"): r for r in current.get("resources", [])}
     old = {e["key"]: e["value"] for e in current.get("extras", [])}
     new = {e["key"]: e["value"] for e in wanted["extras"]}
+    commit_only = {k for k in set(old) | set(new) if old.get(k) != new.get(k)} <= {"lakefs_commit"}
     fields = ("title", "notes", "license_id", "url")
     old_tags = sorted(t["name"] for t in current.get("tags", []))
-    package_changed = (old != new or old_tags != sorted(t["name"] for t in wanted["tags"])
+    package_changed = (not commit_only or old_tags != sorted(t["name"] for t in wanted["tags"])
                        or any((current.get(f) or "") != (wanted.get(f) or "") for f in fields))
-    record, fdo = resources.get(RECORD_FILE), resources.get("fdo.json")
-    record_changed = record is None or record.get("hash") != meta["record_checksum"]
-    if not package_changed and not record_changed and fdo is not None:
+    stale, fdo = resources.get(RECORD_FILE), resources.get("fdo.json")
+    if not package_changed and stale is None and fdo is not None:
         return "unchanged"
 
     if fdo is None:
@@ -202,10 +169,8 @@ def sync_record(meta: dict) -> str:
     if package_changed:
         _ckan_api("package_patch", {"id": current["id"], **{f: wanted.get(f, "") for f in fields},
                                     "tags": wanted["tags"], "extras": wanted["extras"]})
-    if record is None:
-        _add_record_resource(current["id"], meta)
-    elif record_changed:
-        _ckan_api("resource_patch", {"id": record["id"], **record_resource(meta)})
+    if stale is not None:       # the component of the layout before 0.25.0
+        _ckan_api("resource_delete", {"id": stale["id"]})
     return "updated"
 
 

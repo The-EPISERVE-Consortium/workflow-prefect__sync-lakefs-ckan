@@ -147,3 +147,53 @@ def test_the_flow_skips_what_is_not_a_publication():
     with patch.object(flow, "read_record", side_effect=RuntimeError("boom")):
         flow._do_sync_publication("a/b/c.fdo.json", "publications", log=logs.append)
     assert "skipping (boom)" in logs[1]
+
+
+# ── removing the entries of deleted publications ──────────────────────────────
+
+def test_the_qid_is_in_the_path_of_the_fdo():
+    assert pub.qid_of_path("84/68/26/Q8468264104633/Q8468264104633.fdo.json") == "Q8468264104633"
+
+
+def test_entries_of_deleted_publications_are_removed():
+    sent, said = [], []
+    with patch.object(pub, "catalog_qids", return_value={"Q1", "Q2", "Q3"}), \
+         patch.object(pub, "_ckan_api", side_effect=lambda action, payload: sent.append((action, payload))):
+        removed = pub.remove_deleted({"Q1", "Q3"}, log=said.append)
+    assert removed == ["Q2"] and sent == [("package_delete", {"id": "q2"})] and "Q2" in said[0]
+
+
+def test_nothing_is_removed_when_lakefs_lists_nothing():
+    said = []
+    with patch.object(pub, "catalog_qids", return_value={"Q1", "Q2"}), patch.object(pub, "_ckan_api") as api:
+        assert pub.remove_deleted(set(), log=said.append) == []
+    assert not api.called and "removing nothing" in said[0]
+
+
+def test_too_many_removals_at_once_are_refused():
+    said = []
+    present = {f"Q{n}" for n in range(1, 10)}
+    with patch.object(pub, "catalog_qids", return_value=present), patch.object(pub, "_ckan_api") as api:
+        assert pub.remove_deleted({"Q1"}, log=said.append) == [] and not api.called
+        assert "more than 5" in said[0]
+        assert pub.remove_deleted({"Q1"}, log=said.append, max_removed=8) == [f"Q{n}" for n in range(2, 10)]
+        assert api.call_count == 8
+
+
+def test_the_catalog_lists_only_publication_entries(monkeypatch):
+    monkeypatch.setenv("CKAN_HOST", "http://ckan.test")
+    packages = [{"extras": [{"key": "dataset_type", "value": "publication"}, {"key": "qid", "value": "q1"}]},
+                {"extras": [{"key": "dataset_type", "value": "raw-data"}, {"key": "qid", "value": "Q2"}]},
+                {"extras": []}]
+
+    class Answer:
+        def json(self):
+            return {"result": {"results": packages, "count": 3}}
+    with patch("requests.post", return_value=Answer()) as post:
+        assert pub.catalog_qids() == {"Q1"}
+    assert post.call_args.kwargs["json"]["fq"] == "groups:type-publication" and post.call_args.kwargs["json"]["include_private"]
+
+
+def test_nothing_to_remove_calls_nothing():
+    with patch.object(pub, "catalog_qids", return_value={"Q1"}), patch.object(pub, "_ckan_api") as api:
+        assert pub.remove_deleted({"Q1", "Q2"}) == [] and not api.called

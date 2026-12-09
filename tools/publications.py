@@ -205,3 +205,53 @@ def sync_record(meta: dict) -> str:
     elif record_changed:
         _ckan_api("resource_patch", {"id": record["id"], **record_resource(meta)})
     return "updated"
+
+
+MAX_REMOVED = 5     # entries one run removes; more than that looks like a lakeFS problem, not a deletion
+
+
+def qid_of_path(fdo_path: str) -> str:
+    """The QID in the path of an FDO (``pp/qq/rr/<QID>/<QID>.fdo.json``)."""
+    return fdo_path.rsplit("/", 1)[-1].removesuffix(".fdo.json").upper()
+
+
+def catalog_qids() -> set[str]:
+    """The QIDs of the publication entries in CKAN (group ``type-publication``, extra ``dataset_type``)."""
+    import requests
+    from tools.ckan_tools import _ckan_headers, _ckan_url
+    found, start = set(), 0
+    while True:
+        r = requests.post(f"{_ckan_url()}/api/3/action/package_search", headers=_ckan_headers(), timeout=60, json={
+            "fq": f"groups:{GROUP}", "rows": 1000, "start": start, "include_private": True})
+        result = r.json()["result"]
+        for package in result["results"]:
+            extras = {e["key"]: e["value"] for e in package.get("extras", [])}
+            if extras.get("dataset_type") == DATASET_TYPE and extras.get("qid"):
+                found.add(extras["qid"].upper())
+        start += len(result["results"])
+        if not result["results"] or start >= result["count"]:
+            return found
+
+
+def remove_deleted(stored: set[str], log=print, max_removed: int = MAX_REMOVED) -> list[str]:
+    """Delete the CKAN entries of publications that are no longer in lakeFS; returns their QIDs.
+
+    A publication is deleted by removing its files from lakeFS (``DELETE /publications/{qid}``); this is the
+    step that follows in the catalog. Nothing is removed when ``stored`` is empty or when more than
+    ``max_removed`` entries would go: that looks like a lakeFS problem, not a deletion.
+    """
+    present = catalog_qids()
+    gone = sorted(present - stored)
+    if not gone:
+        return []
+    if not stored:
+        log(f"lakeFS lists no publications but CKAN has {len(present)}: removing nothing.")
+        return []
+    if len(gone) > max_removed:
+        log(f"{len(gone)} entries are not in lakeFS ({', '.join(gone[:5])}, ...): more than {max_removed}, removing nothing. "
+            "Run the flow with a higher max_removed if they were deleted on purpose.")
+        return []
+    for qid in gone:
+        _ckan_api("package_delete", {"id": qid.lower()})
+        log(f"{qid}: removed from CKAN (no longer in lakeFS).")
+    return gone

@@ -121,7 +121,7 @@ def read_record(fdo_path: str, repository: str) -> dict | None:
 
 
 _EXTRAS = ("record_version", "publication_id", "authors", "year", "publication_type", "venue", "doi", "keywords",
-           "record_checksum")
+           "abstract", "record_checksum")
 
 
 def package_fields(meta: dict) -> dict:
@@ -140,7 +140,7 @@ def package_fields(meta: dict) -> dict:
     fields = {
         "name": meta["qid"].lower(),
         "title": meta["title"] or meta["name"] or meta["qid"],
-        "notes": meta["abstract"] or meta["description"],
+        "notes": meta["description"],
         "owner_org": "episerve",
         "license_id": meta["license_id"] or "notspecified",
         "groups": [{"name": GROUP}],

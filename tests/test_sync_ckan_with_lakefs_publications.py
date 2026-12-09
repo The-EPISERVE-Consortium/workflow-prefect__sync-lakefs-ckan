@@ -53,7 +53,7 @@ def test_package_describes_the_publication(fdo, record):
     package = pub.package_fields(meta)
     assert package["name"] == QID.lower()
     assert package["title"] == record["publication"]["title"]
-    assert package["notes"] == "An invented abstract."
+    assert package["notes"] == fdo["profile"]["description"]       # the citation; the abstract is an extra
     assert package["groups"] == [{"name": "type-publication"}]
     assert package["url"] == "https://doi.org/10.0000/invented.1"
     assert sorted(t["name"] for t in package["tags"]) == ["Compartmental model", "Forecasting", "Influenza"]
@@ -62,6 +62,7 @@ def test_package_describes_the_publication(fdo, record):
     assert values["keywords"] == "influenza,compartmental-model,forecasting"
     assert values["authors"] == "Example, Alex; Sample, Sam"
     assert values["year"] == "2024" and values["doi"] == "10.0000/invented.1"
+    assert values["abstract"] == "An invented abstract."
     assert values["publication_valid"] == "true", errors(meta)
     assert "card_status" not in values
 

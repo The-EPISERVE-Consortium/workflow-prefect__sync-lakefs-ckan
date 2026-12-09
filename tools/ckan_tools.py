@@ -338,6 +338,17 @@ def check_same_kind(current: dict, expected: str, qid: str) -> None:
                            "give the new object another name.")
 
 
+def check_qid_kind(qid: str, expected: str | None) -> None:
+    """Refuse to go on when the catalog entry with this QID is of another kind (``expected`` None: a run, which has no kind).
+
+    Raises:
+        QidCollision: The entry exists and has a ``dataset_type`` other than ``expected``.
+    """
+    current = _ckan_fetch_raw_dataset(qid)
+    if current is not None:
+        check_same_kind(current, expected, qid)
+
+
 def _ckan_fetch_raw_dataset(qid: str) -> dict | None:
     """Return the CKAN package dict for extras_qid == qid, or None if not found."""
     r = requests.get(
@@ -595,6 +606,7 @@ def create_model(
     r = requests.get(f"{_ckan_url()}/api/3/action/package_show?id={slug}", timeout=CKAN_TIMEOUT)
     body = _parse_json(r, "package_show")
     if body["success"]:
+        check_same_kind(body["result"], "model", model_qid)
         if not force_recreate:
             pkg = body["result"]
             patch = {}

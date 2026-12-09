@@ -389,3 +389,19 @@ def test_an_entry_of_another_kind_is_not_overwritten():
     from tools.ckan_tools import QidCollision, check_same_kind
     with pytest.raises(QidCollision, match="already the catalog entry of a raw-data.*Some entry.*another name"):
         check_same_kind(_entry("raw-data"), "publication", "Q1")
+
+
+def test_a_qid_kind_check_fetches_the_entry(monkeypatch):
+    monkeypatch.undo()                  # the shared fixture stubs the check
+    from unittest.mock import patch
+    from tools.ckan_tools import QidCollision, check_qid_kind
+    with patch("tools.ckan_tools._ckan_fetch_raw_dataset", return_value=None):
+        check_qid_kind("Q1", "raw-data")
+    with patch("tools.ckan_tools._ckan_fetch_raw_dataset", return_value=_entry("raw-data")):
+        check_qid_kind("Q1", "raw-data")
+        with pytest.raises(QidCollision):
+            check_qid_kind("Q1", "benchmark-data")
+        with pytest.raises(QidCollision):
+            check_qid_kind("Q1", None)          # a run has no kind: any kind is another one
+    with patch("tools.ckan_tools._ckan_fetch_raw_dataset", return_value=_entry(None)):
+        check_qid_kind("Q1", None)

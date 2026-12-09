@@ -11,6 +11,7 @@ from prefect.logging import get_run_logger
 from tools.ckan_tools import (
     _ckan_delete_raw_dataset,
     _ckan_raw_dataset_exists,
+    check_qid_kind,
     create_raw_dataset,
     touch_raw_dataset_modified_if_changed,
     update_raw_dataset,
@@ -34,6 +35,7 @@ def _do_sync_raw_dataset(fdo_path: str, lakefs_processed_repo: str, log=print, f
         return
 
     if _ckan_raw_dataset_exists(qid):
+        check_qid_kind(qid, "raw-data")
         if update:
             log(f"{qid}: updating...")
             changed = update_raw_dataset(

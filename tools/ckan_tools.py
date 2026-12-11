@@ -259,31 +259,19 @@ def _model_run_notes(
     return "\n".join(lines)
 
 
-def _model_notes(name: str, description: str, model_qid: str) -> str:
-    """Build descriptive CKAN notes for a model descriptor dataset.
+def _model_notes(name: str, description: str) -> str:
+    """Build the CKAN notes of a model descriptor dataset: the model card's description.
+
+    The CKAN page shows the link to the model's runs itself (ckanext-episerve-theme).
 
     Args:
-        name: Human-readable model name.
+        name: Human-readable model name, used when there is no description.
         description: Model description from the FDO profile.
-        model_qid: QID of the model descriptor.
 
     Returns:
         str: Markdown text for CKAN's notes field.
     """
-    lines = [
-        f"This item represents the model {name}.",
-    ]
-    if description:
-        lines.extend(["", description])
-    lines.extend([
-        "",
-        "Model runs created with this descriptor are linked below.",
-    ])
-    lines.extend([
-        "",
-        f"### [Browse all runs →]({_ckan_public_url()}/dataset?q=extras_model_qid:{model_qid})",
-    ])
-    return "\n".join(lines)
+    return description or f"Model {name}."
 
 
 def _ckan_delete_run(run_id: str) -> None:
@@ -588,8 +576,8 @@ def create_model(
     Idempotent: if a dataset with this name already exists, only its notes, url
     and model card extras are brought in step with the model card.
     The dataset is placed in the type-model group. The git_repo is stored in the
-    standard CKAN url field (shown as 'Source'). The description includes a
-    'Browse all runs' link pointing to the filtered run search. The card's
+    standard CKAN url field (shown as 'Source'). The notes are the card's description;
+    the page links the model's runs itself. The card's
     sections are the extras model_task, model_parameters, model_inputs,
     model_outputs, model_resources and model_documentation (JSON); with
     model_card_valid and model_card_validation (see model_card_extras).
@@ -615,7 +603,7 @@ def create_model(
             # otherwise a description change in the card never reaches CKAN
             # without a (concurrency-unsafe) force_recreate.
             if description:
-                desired_notes = _model_notes(name, description, model_qid)
+                desired_notes = _model_notes(name, description)
                 if (pkg.get("notes") or "") != desired_notes:
                     patch["notes"] = desired_notes
             if git_repo and pkg.get("url") != git_repo:
@@ -641,7 +629,7 @@ def create_model(
     pkg, created_here = _create_model_once({
         "name":      slug,
         "title":     name,
-        "notes":     _model_notes(name, description, model_qid),
+        "notes":     _model_notes(name, description),
         "owner_org": "episerve",
         "url":       git_repo,
         "groups":    [{"name": "type-model"}],

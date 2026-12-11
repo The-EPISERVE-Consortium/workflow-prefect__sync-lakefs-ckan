@@ -50,7 +50,7 @@ class TestCreateModel:
     def test_idempotent_returns_existing_without_package_create(self):
         existing = {
             "id": "abc", "name": "q0000000000001", "title": "my-model",
-            "notes": _model_notes("my-model", "A CT segmentation model.", "Q0000000000001"),
+            "notes": _model_notes("my-model", "A CT segmentation model."),
             "url": "https://github.com/example/ct-seg",
         }
 
@@ -142,16 +142,11 @@ class TestCreateModel:
         payload = mock_post.call_args[1]["json"]
         assert payload["name"]  == "q0000000000001"
         assert payload["title"] == "my-model"
-        assert payload["notes"] == (
-            "This item represents the model my-model.\n\n"
-            "desc\n\n"
-            "Model runs created with this descriptor are linked below.\n\n"
-            "### [Browse all runs →](https://data.episerve.zib.de/dataset?q=extras_model_qid:Q0000000000001)"
-        )
+        assert payload["notes"] == "desc"
 
     def test_patches_placeholder_description_when_real_one_provided(self):
         existing = {"id": "abc", "name": "q0000000000001", "notes": "Auto-created placeholder for model 'my-model'.\n\n### [Browse all runs →](http://ckan/dataset?q=extras_model_qid:Q0000000000001)", "url": ""}
-        patched  = {**existing, "notes": "This item represents the model my-model.\n\nModel runs created with this descriptor are linked below.\n\nReal description.\n\n### [Browse all runs →](https://data.episerve.zib.de/dataset?q=extras_model_qid:Q0000000000001)", "url": "https://github.com/example/model"}
+        patched  = {**existing, "notes": "Real description.", "url": "https://github.com/example/model"}
 
         get_mock = MagicMock()
         get_mock.json.return_value = {"success": True, "result": existing}
@@ -174,12 +169,7 @@ class TestCreateModel:
 
         assert "package_patch" in mock_post.call_args[0][0]
         payload = mock_post.call_args[1]["json"]
-        assert payload["notes"] == (
-            "This item represents the model my-model.\n\n"
-            "Real description.\n\n"
-            "Model runs created with this descriptor are linked below.\n\n"
-            "### [Browse all runs →](https://data.episerve.zib.de/dataset?q=extras_model_qid:Q0000000000001)"
-        )
+        assert payload["notes"] == "Real description."
         assert payload["url"] == "https://github.com/example/model"
         assert result == patched
 
@@ -188,10 +178,10 @@ class TestCreateModel:
         # description in fdo.json must be pushed to CKAN on a normal sync.
         existing = {
             "id": "abc", "name": "q0000000000001",
-            "notes": _model_notes("my-model", "Old description.", "Q0000000000001"),
+            "notes": _model_notes("my-model", "Old description."),
             "url": "https://github.com/example/model",
         }
-        patched = {**existing, "notes": _model_notes("my-model", "New description.", "Q0000000000001")}
+        patched = {**existing, "notes": _model_notes("my-model", "New description.")}
 
         get_mock = MagicMock()
         get_mock.json.return_value = {"success": True, "result": existing}
@@ -209,7 +199,7 @@ class TestCreateModel:
 
         assert "package_patch" in mock_post.call_args[0][0]
         assert mock_post.call_args[1]["json"]["notes"] == _model_notes(
-            "my-model", "New description.", "Q0000000000001"
+            "my-model", "New description."
         )
         assert result == patched
 
@@ -276,7 +266,7 @@ class TestEnsureModel:
     def test_returns_existing_without_creating(self):
         existing = {
             "id": "abc", "name": "ct-seg", "url": "",
-            "notes": _model_notes("ct-seg", "Auto-created placeholder for model 'ct-seg'.", "Q0000000000001"),
+            "notes": _model_notes("ct-seg", "Auto-created placeholder for model 'ct-seg'."),
         }
         get_mock = MagicMock()
         get_mock.json.return_value = {"success": True, "result": existing}

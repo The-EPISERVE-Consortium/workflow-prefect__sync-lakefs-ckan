@@ -19,7 +19,7 @@ def _existing(notes="", url=""):
 
 
 def test_existing_model_notes_resynced_when_description_changed():
-    desired = ckan_tools._model_notes("m", "NEW description", "Q1")
+    desired = ckan_tools._model_notes("m", "NEW description")
     with patch("tools.ckan_tools.requests.get") as g, \
          patch("tools.ckan_tools._ckan_api") as api:
         g.return_value.json.return_value = _existing(notes="This item ... OLD description ...")
@@ -36,7 +36,7 @@ def test_existing_model_notes_resynced_when_description_changed():
 
 
 def test_existing_model_not_patched_when_already_in_sync():
-    notes = ckan_tools._model_notes("m", "same", "Q1")
+    notes = ckan_tools._model_notes("m", "same")
     with patch("tools.ckan_tools.requests.get") as g, \
          patch("tools.ckan_tools._ckan_api") as api:
         g.return_value.json.return_value = _existing(notes=notes, url="https://github.com/x/m")
@@ -53,7 +53,7 @@ def test_existing_model_url_backfilled_and_updated():
     with patch("tools.ckan_tools.requests.get") as g, \
          patch("tools.ckan_tools._ckan_api") as api:
         g.return_value.json.return_value = _existing(
-            notes=ckan_tools._model_notes("m", "d", "Q1"), url="https://old",
+            notes=ckan_tools._model_notes("m", "d"), url="https://old",
         )
         g.return_value.status_code = 200
         api.return_value = {"id": "q1"}
@@ -70,16 +70,20 @@ def test_existing_model_url_backfilled_and_updated():
 def test_notes_links_use_ckan_public_url(monkeypatch):
     monkeypatch.setenv("CKAN_HOST", "http://ckan.ckan.svc.cluster.local")
     monkeypatch.setenv("CKAN_PUBLIC_URL", "https://data.episerve.zib.de")
-    notes = ckan_tools._model_notes("m", "d", "Q9")
-    assert "https://data.episerve.zib.de/dataset?q=extras_model_qid:Q9" in notes
-    assert "svc.cluster.local" not in notes
+    assert "svc.cluster.local" not in ckan_tools._dataset_link("Q9")
     assert ckan_tools._dataset_link("Q9").endswith("(https://data.episerve.zib.de/dataset/q9)")
 
 
 def test_notes_links_fall_back_to_ckan_host(monkeypatch):
     monkeypatch.delenv("CKAN_PUBLIC_URL", raising=False)
     monkeypatch.setenv("CKAN_HOST", "https://ckan.test")
-    assert "https://ckan.test/dataset?q=" in ckan_tools._model_notes("m", "d", "Q9")
+    assert ckan_tools._dataset_link("Q9").endswith("(https://ckan.test/dataset/q9)")
+
+
+def test_model_notes_are_the_description_alone():
+    """The CKAN page links the runs itself; the notes repeat neither the name nor a run link."""
+    assert ckan_tools._model_notes("m", "Zero-shot forecast.") == "Zero-shot forecast."
+    assert ckan_tools._model_notes("m", "") == "Model m."
 
 
 # ── model card extras ─────────────────────────────────────────────────────────
@@ -167,7 +171,7 @@ def test_new_model_gets_card_extras():
 
 def test_existing_model_card_extras_replaced_and_others_kept():
     card = _card()
-    existing = _existing(notes=ckan_tools._model_notes("m", "d", "Q1"), url="https://github.com/x/m")
+    existing = _existing(notes=ckan_tools._model_notes("m", "d"), url="https://github.com/x/m")
     existing["result"]["extras"] = [
         {"key": "docker_tag", "value": "latest"},
         {"key": "model_parameters", "value": "[]"},
@@ -192,7 +196,7 @@ def test_existing_model_card_extras_replaced_and_others_kept():
 
 def test_existing_model_card_extras_in_sync_not_patched():
     card = _card()
-    existing = _existing(notes=ckan_tools._model_notes("m", "d", "Q1"), url="https://github.com/x/m")
+    existing = _existing(notes=ckan_tools._model_notes("m", "d"), url="https://github.com/x/m")
     existing["result"]["extras"] = [{"key": k, "value": v} for k, v in ckan_tools.model_card_extras(card).items()]
     with patch("tools.ckan_tools.requests.get") as g, \
          patch("tools.ckan_tools._ckan_api") as api:
@@ -306,7 +310,7 @@ def test_model_creation_lookup_failure_preserves_the_original_error():
 
 
 def test_an_existing_model_keeps_its_record_and_card_file_equal_to_lakefs():
-    existing = _existing(notes=ckan_tools._model_notes("m", "d", "Q1"), url="https://github.com/x/m")
+    existing = _existing(notes=ckan_tools._model_notes("m", "d"), url="https://github.com/x/m")
     existing["result"]["resources"] = [{"id": "r1", "name": "Q1.fdo.json", "hash": "old"}]
     with patch("tools.ckan_tools.requests.get") as g, \
          patch("tools.ckan_tools._ckan_api"), \
@@ -354,7 +358,7 @@ def test_an_unchanged_upload_is_left_alone_and_a_changed_one_replaced_in_place()
 
 
 def test_a_model_without_a_card_is_marked_as_such_and_its_old_card_extras_go():
-    existing = _existing(notes=ckan_tools._model_notes("m", "d", "Q1"), url="https://github.com/x/m")
+    existing = _existing(notes=ckan_tools._model_notes("m", "d"), url="https://github.com/x/m")
     existing["result"]["extras"] = [{"key": "docker_tag", "value": "latest"}, {"key": "model_task", "value": "{}"}]
     with patch("tools.ckan_tools.requests.get") as g, \
          patch("tools.ckan_tools._ckan_api") as api, \

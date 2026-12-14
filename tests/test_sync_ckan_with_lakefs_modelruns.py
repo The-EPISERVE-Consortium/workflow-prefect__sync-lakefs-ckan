@@ -326,8 +326,11 @@ class TestCreateModelRun:
                 data_transformation_sql = ["SELECT * FROM source"],
             )
 
-        notes = mock_post.call_args_list[0][1]["json"]["notes"]
-        assert "This item represents a run of model [ct-seg](https://data.episerve.zib.de/dataset/q0000000000001) applied on dataset [Q8975529567540](https://data.episerve.zib.de/dataset/q8975529567540)." in notes
+        create = next(c for c in mock_post.call_args_list if c[0][0].endswith("/package_create"))
+        assert create[1]["json"]["title"] == "Ct-seg model run · 15 May 2026, 11:00"
+        notes = create[1]["json"]["notes"]
+        # the dataset's title comes from package_show; the mock answers without one, so the QID stays
+        assert "Run of the model [ct-seg](https://data.episerve.zib.de/dataset/q0000000000001) on [Q8975529567540](https://data.episerve.zib.de/dataset/q8975529567540)." in notes
         assert "The run is identified by" not in notes
         assert "It is linked to model descriptor" not in notes
         assert "The model container tag was" not in notes

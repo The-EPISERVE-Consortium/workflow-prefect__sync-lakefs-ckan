@@ -178,13 +178,6 @@ def _vocabs() -> dict:
     return {v["name"]: v["id"] for v in _parse_json(r, "vocabulary_list")["result"]}
 
 
-def _fmt_ts(ts: str) -> str:
-    try:
-        return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").strftime("%Y%m%d-%H%M")
-    except (ValueError, TypeError):
-        return ts
-
-
 def _filename_from_url(url: str) -> str:
     path = unquote(parse_qs(urlparse(url).query).get("path", [""])[0])
     return path.split("/")[-1] if path else url.split("/")[-1]
@@ -194,8 +187,16 @@ def _vtag(vocabs: dict, vocab: str, value: str) -> dict:
     return {"name": value, "vocabulary_id": vocabs[vocab]}
 
 
+def _entry_title(qid: str) -> str:
+    """The catalog title of an entry, or the QID itself if there is no entry (or CKAN cannot be read)."""
+    try:
+        return _post("package_show", {"id": qid.lower()}).get("title") or qid
+    except Exception:
+        return qid
+
+
 def _dataset_link(qid: str) -> str:
-    """Return a CKAN markdown link for a dataset QID.
+    """Return a CKAN markdown link for a dataset QID, with the dataset's title as its text.
 
     Args:
         qid: Dataset QID to link to.
@@ -203,7 +204,35 @@ def _dataset_link(qid: str) -> str:
     Returns:
         str: Markdown link pointing at the CKAN dataset page.
     """
-    return f"[{qid}]({_ckan_public_url()}/dataset/{qid.lower()})"
+    return f"[{_entry_title(qid)}]({_ckan_public_url()}/dataset/{qid.lower()})"
+
+
+def _short_model_name(model_name: str) -> str:
+    """'model__prediction__generic__chronos2-small' -> 'chronos2-small'."""
+    return model_name.rsplit("__", 1)[-1]
+
+
+def model_run_title(model_name: str, run_timestamp: str) -> str:
+    """The title of a model run: 'Chronos2-small model run · 17 Oct 2026, 22:24' (start time, UTC).
+
+    The same title as the run page's header in the CKAN theme (run_header.py).
+    """
+    short = _short_model_name(model_name)
+    title = f"{short[:1].upper()}{short[1:]} model run"
+    try:
+        started = datetime.strptime(run_timestamp, "%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, TypeError):
+        return f"{title} · {run_timestamp}" if run_timestamp else title
+    return f"{title} · {started:%d %b %Y, %H:%M}"
+
+
+def model_run_first_sentence(model_name: str, model_qid: str, input_dataset_qids: list) -> str:
+    """'Run of the model chronos2-small on Benchmark 3: ….', with links; search results show it as text."""
+    short = _short_model_name(model_name)
+    model_text = f"[{short}]({_ckan_public_url()}/dataset/{model_qid.lower()})" if model_qid else short
+    if input_dataset_qids:
+        return f"Run of the model {model_text} on {', '.join(_dataset_link(q) for q in input_dataset_qids)}."
+    return f"Run of the model {model_text}."
 
 
 def _model_run_notes(
@@ -240,15 +269,7 @@ def _model_run_notes(
     dataset_qids = input_dataset_qids or []
     sql_statements = [sql for sql in (data_transformation_sql or []) if sql]
 
-    model_text = f"[{model_name}]({_ckan_public_url()}/dataset/{model_qid.lower()})" if model_qid else model_name
-
-    if dataset_qids:
-        dataset_text = ", ".join(_dataset_link(dataset_qid) for dataset_qid in dataset_qids)
-        first_sentence = f"This item represents a run of model {model_text} applied on dataset {dataset_text}."
-    else:
-        first_sentence = f"This item represents a run of model {model_text}."
-
-    lines = [first_sentence]
+    lines = [model_run_first_sentence(model_name, model_qid, dataset_qids)]
 
     if sql_statements:
         lines.append("")
@@ -728,7 +749,7 @@ def create_model_run(
 
     pkg = _ckan_api("package_create", {
         "name":      run_id.lower(),
-        "title":     f"Model-run with model: {model_name} [{_fmt_ts(run_timestamp)}]",
+        "title":     model_run_title(model_name, run_timestamp),
         "notes":     _model_run_notes(
             model_name              = model_name,
             run_id                  = run_id,

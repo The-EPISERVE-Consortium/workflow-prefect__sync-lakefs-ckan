@@ -444,11 +444,41 @@ class TestCkanRunExists:
 class TestSyncRun:
     def test_skips_run_when_already_in_ckan(self):
         with patch.object(m, "_ckan_run_exists", return_value=True) as mock_exists, \
+             patch.object(m, "refresh_model_run_title", return_value=False) as mock_title, \
              patch.object(m, "create_model_run") as mock_create:
             m._do_sync_run("run-2026-001", "model-runs")
 
         mock_exists.assert_called_once_with("run-2026-001")
+        mock_title.assert_called_once_with("run-2026-001")
         mock_create.assert_not_called()
+
+
+class TestModelRunTitle:
+    def test_the_title_shows_the_start(self):
+        import tools.ckan_tools as ct
+        model = "model__prediction__influenza__matsim-episim"
+        assert ct.model_run_title(model, "2026-12-12T09:50:24Z", "2026-12-12T07:40:14Z") == \
+            "Matsim-episim model run · 12 Dec 2026, 07:40"
+        assert ct.model_run_title(model, "2026-12-12T09:50:24Z") == "Matsim-episim model run · 12 Dec 2026, 09:50"
+        assert ct.model_run_title(model, "", "2026-12-12T08:40:14.5+01:00") == "Matsim-episim model run · 12 Dec 2026, 07:40"
+        assert ct.model_run_title(model, "soon") == "Matsim-episim model run · soon"
+        assert ct.model_run_title(model, "") == "Matsim-episim model run"
+
+    def test_an_existing_run_gets_the_title_from_its_extras(self):
+        import tools.ckan_tools as ct
+        pkg = {"id": "p1", "title": "Matsim-episim model run · 12 Dec 2026, 09:50",
+               "extras": [{"key": "model", "value": "model__prediction__influenza__matsim-episim"},
+                          {"key": "run_timestamp", "value": "2026-12-12T09:50:24Z"},
+                          {"key": "created", "value": "2026-12-12T07:40:14Z"}]}
+        with patch.object(ct, "_ckan_fetch_raw_dataset", return_value=pkg), patch.object(ct, "_ckan_api") as api:
+            assert ct.refresh_model_run_title("Q1") is True
+        api.assert_called_once_with("package_patch", {"id": "p1", "title": "Matsim-episim model run · 12 Dec 2026, 07:40"})
+        pkg["title"] = "Matsim-episim model run · 12 Dec 2026, 07:40"
+        with patch.object(ct, "_ckan_fetch_raw_dataset", return_value=pkg), patch.object(ct, "_ckan_api") as api:
+            assert ct.refresh_model_run_title("Q1") is False
+        api.assert_not_called()
+        with patch.object(ct, "_ckan_fetch_raw_dataset", return_value=None):
+            assert ct.refresh_model_run_title("Q1") is False
 
     def test_creates_run_when_not_in_ckan(self):
         input_files = [f"{_BASE}?path=run-001%2Finput%2Fconfig.yaml&presign=false"]

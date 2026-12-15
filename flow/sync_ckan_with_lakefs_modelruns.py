@@ -12,7 +12,9 @@ from lakefs.exceptions import ObjectNotFoundException
 from prefect import flow, task
 from prefect.logging import get_run_logger
 
-from tools.ckan_tools import _ckan_delete_run, _ckan_run_exists, check_qid_kind, create_model_run, ensure_model
+from tools.ckan_tools import (
+    _ckan_delete_run, _ckan_run_exists, check_qid_kind, create_model_run, ensure_model, refresh_model_run_title,
+)
 from tools.lakefs_tools import ensure_model_fdo, get_model_metadata, get_run_metadata, list_runs
 
 
@@ -20,7 +22,10 @@ def _do_sync_run(run_id: str, lakefs_run_repo: str, log=print, force_recreate: b
     if _ckan_run_exists(run_id):
         check_qid_kind(run_id, None)    # never skip, update or delete another kind's entry
         if not force_recreate:
-            log(f"{run_id}: already in CKAN, skipping.")
+            if refresh_model_run_title(run_id):     # the title shows the run's start
+                log(f"{run_id}: already in CKAN, title updated.")
+            else:
+                log(f"{run_id}: already in CKAN, skipping.")
             return
         log(f"{run_id}: already in CKAN, overwriting.")
         _ckan_delete_run(run_id)

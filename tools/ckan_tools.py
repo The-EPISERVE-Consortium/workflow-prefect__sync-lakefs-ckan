@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -212,18 +212,42 @@ def _short_model_name(model_name: str) -> str:
     return model_name.rsplit("__", 1)[-1]
 
 
-def model_run_title(model_name: str, run_timestamp: str) -> str:
-    """The title of a model run: 'Chronos2-small model run · 17 Oct 2026, 22:24' (start time, UTC).
+def model_run_title(model_name: str, run_timestamp: str, created: str = "") -> str:
+    """The title of a model run: 'Chronos2-small model run · 17 Oct 2026, 22:24', at its start (UTC).
 
-    The same title as the run page's header in the CKAN theme (run_header.py).
+    The start is ``created`` (the run's ``prov:startedAtTime``); an older run without it shows its
+    ``run_timestamp`` (when its FDO was written, at the end of the run). The same title as the run page's
+    header in the CKAN theme (run_header.py).
     """
     short = _short_model_name(model_name)
     title = f"{short[:1].upper()}{short[1:]} model run"
+    when = created or run_timestamp
     try:
-        started = datetime.strptime(run_timestamp, "%Y-%m-%dT%H:%M:%SZ")
-    except (ValueError, TypeError):
-        return f"{title} · {run_timestamp}" if run_timestamp else title
+        started = datetime.fromisoformat(when.replace("Z", "+00:00"))
+    except (ValueError, TypeError, AttributeError):
+        return f"{title} · {when}" if when else title
+    if started.tzinfo:
+        started = started.astimezone(timezone.utc)
     return f"{title} · {started:%d %b %Y, %H:%M}"
+
+
+def refresh_model_run_title(run_id: str) -> bool:
+    """Give a model run already in CKAN the title ``model_run_title`` makes from its extras; nothing else changes.
+
+    Returns:
+        True when the title was changed.
+    """
+    pkg = _ckan_fetch_raw_dataset(run_id)
+    if not pkg:
+        return False
+    extras = {e.get("key"): e.get("value") for e in pkg.get("extras") or []}
+    if not extras.get("model"):
+        return False
+    title = model_run_title(extras["model"], extras.get("run_timestamp") or "", extras.get("created") or "")
+    if title == pkg.get("title"):
+        return False
+    _ckan_api("package_patch", {"id": pkg["id"], "title": title})
+    return True
 
 
 def model_run_first_sentence(model_name: str, model_qid: str, input_dataset_qids: list) -> str:
@@ -749,7 +773,7 @@ def create_model_run(
 
     pkg = _ckan_api("package_create", {
         "name":      run_id.lower(),
-        "title":     model_run_title(model_name, run_timestamp),
+        "title":     model_run_title(model_name, run_timestamp, created),
         "notes":     _model_run_notes(
             model_name              = model_name,
             run_id                  = run_id,

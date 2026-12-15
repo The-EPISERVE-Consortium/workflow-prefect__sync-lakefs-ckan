@@ -449,8 +449,71 @@ class TestSyncRun:
             m._do_sync_run("run-2026-001", "model-runs")
 
         mock_exists.assert_called_once_with("run-2026-001")
-        mock_title.assert_called_once_with("run-2026-001")
+        mock_title.assert_called_once_with("run-2026-001", None)
         mock_create.assert_not_called()
+
+
+class TestOneCatalogLookup:
+    def _page(self, rows, count):
+        resp = MagicMock()
+        resp.json.return_value = {"success": True, "result": {"count": count, "results": rows}}
+        return resp
+
+    def test_entries_are_read_in_pages_and_keyed_by_qid(self):
+        import tools.ckan_tools as ct
+        rows = [{"id": "p1", "title": "Run", "qid": "Q1", "model": "m__x", "created": "2026-12-12T07:40:14Z"},
+                {"id": "p2", "title": "Paper", "qid": "q2", "dataset_type": "publication"},
+                {"id": "p3", "title": "No QID"}]
+        pages = [self._page(rows[:2], 3), self._page(rows[2:], 3)]
+        with patch.dict(os.environ, {"CKAN_HOST": "http://ckan"}), patch("requests.get", side_effect=pages) as get:
+            entries = ct.ckan_entries_by_qid(page_size=2)
+        assert get.call_count == 2
+        assert get.call_args_list[1][1]["params"]["start"] == 2
+        assert entries == {
+            "Q1": {"id": "p1", "title": "Run", "extras": [{"key": "qid", "value": "Q1"}, {"key": "model", "value": "m__x"},
+                                                          {"key": "created", "value": "2026-12-12T07:40:14Z"}]},
+            "Q2": {"id": "p2", "title": "Paper", "extras": [{"key": "qid", "value": "q2"},
+                                                            {"key": "dataset_type", "value": "publication"}]},
+        }
+
+    def test_a_dropped_connection_is_tried_again(self):
+        import requests
+        import tools.ckan_tools as ct
+        ok = self._page([], 0)
+        with patch("requests.get", side_effect=[requests.ConnectionError("closed"), requests.ConnectionError("closed"), ok]) as get, \
+             patch.object(ct.time, "sleep") as sleep:
+            assert ct._get("http://ckan/x") is ok
+        assert get.call_count == 3
+        assert [c[0][0] for c in sleep.call_args_list] == [1, 2]
+        with patch("requests.get", side_effect=requests.ConnectionError("closed")) as get, patch.object(ct.time, "sleep"):
+            with pytest.raises(requests.ConnectionError):
+                ct._get("http://ckan/x")
+        assert get.call_count == ct.GET_ATTEMPTS
+
+    def test_a_looked_up_run_asks_ckan_nothing_more(self):
+        entry = {"id": "p1", "title": "T", "extras": [{"key": "qid", "value": "Q1"}]}
+        with patch.object(m, "_ckan_run_exists") as exists, patch.object(m, "check_qid_kind") as kind, \
+             patch.object(m, "refresh_model_run_title", return_value=False) as title, \
+             patch.object(m, "create_model_run") as create:
+            m._do_sync_run("Q1", "model-runs", entry=entry, looked_up=True)
+        exists.assert_not_called()
+        kind.assert_not_called()
+        title.assert_called_once_with("Q1", entry)
+        create.assert_not_called()
+
+    def test_a_looked_up_entry_of_another_kind_is_refused(self):
+        from tools.ckan_tools import QidCollision
+        entry = {"id": "p1", "title": "Paper", "extras": [{"key": "dataset_type", "value": "publication"}]}
+        with patch.object(m, "refresh_model_run_title") as title, pytest.raises(QidCollision):
+            m._do_sync_run("Q1", "model-runs", entry=entry, looked_up=True)
+        title.assert_not_called()
+
+    def test_a_run_without_an_entry_is_registered(self):
+        with patch.object(m, "_ckan_run_exists") as exists, \
+             patch.object(m, "get_run_metadata", side_effect=ValueError("no metadata")) as meta:
+            m._do_sync_run("Q1", "model-runs", entry=None, looked_up=True)
+        exists.assert_not_called()
+        meta.assert_called_once()
 
 
 class TestModelRunTitle:

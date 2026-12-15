@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 from functools import lru_cache
 from urllib.parse import parse_qs, unquote, urlparse
@@ -36,6 +37,22 @@ def _ckan_public_url() -> str:
 
 def _ckan_headers() -> dict:
     return {"Authorization": os.environ["CKAN_API_TOKEN"]}
+
+
+# CKAN closes connections it has no room for ("Remote end closed connection without response"); a read is tried again.
+GET_ATTEMPTS = 4
+
+
+def _get(url: str, **kwargs) -> requests.Response:
+    """``requests.get`` with ``CKAN_TIMEOUT``, tried again after 1, 2 and 4 s when the connection fails."""
+    kwargs.setdefault("timeout", CKAN_TIMEOUT)
+    for attempt in range(GET_ATTEMPTS):
+        try:
+            return requests.get(url, **kwargs)
+        except requests.ConnectionError:
+            if attempt == GET_ATTEMPTS - 1:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def _parse_json(r: requests.Response, context: str) -> dict:
@@ -174,7 +191,7 @@ def _ckan_upload_resource(pkg_id: str, filename: str, content: bytes, descriptio
 @lru_cache(maxsize=1)
 def _vocabs() -> dict:
     """Return {vocab_name: vocab_id} for all registered tag vocabularies."""
-    r = requests.get(f"{_ckan_url()}/api/3/action/vocabulary_list", timeout=CKAN_TIMEOUT)
+    r = _get(f"{_ckan_url()}/api/3/action/vocabulary_list")
     return {v["name"]: v["id"] for v in _parse_json(r, "vocabulary_list")["result"]}
 
 
@@ -231,13 +248,16 @@ def model_run_title(model_name: str, run_timestamp: str, created: str = "") -> s
     return f"{title} · {started:%d %b %Y, %H:%M}"
 
 
-def refresh_model_run_title(run_id: str) -> bool:
+def refresh_model_run_title(run_id: str, pkg: dict | None = None) -> bool:
     """Give a model run already in CKAN the title ``model_run_title`` makes from its extras; nothing else changes.
+
+    Args:
+        pkg: The run's catalog entry (from ``ckan_entries_by_qid``); looked up when not given.
 
     Returns:
         True when the title was changed.
     """
-    pkg = _ckan_fetch_raw_dataset(run_id)
+    pkg = pkg or _ckan_fetch_raw_dataset(run_id)
     if not pkg:
         return False
     extras = {e.get("key"): e.get("value") for e in pkg.get("extras") or []}
@@ -326,21 +346,13 @@ def _ckan_delete_run(run_id: str) -> None:
 
 def _ckan_run_exists(run_id: str) -> bool:
     """Return True if a CKAN dataset with extras_qid == run_id already exists."""
-    r = requests.get(
-        f"{_ckan_url()}/api/3/action/package_search",
-        params={"q": f"extras_qid:{run_id}", "rows": 1},
-        timeout=CKAN_TIMEOUT,
-    )
+    r = _get(f"{_ckan_url()}/api/3/action/package_search", params={"q": f"extras_qid:{run_id}", "rows": 1})
     return _parse_json(r, "package_search")["result"]["count"] > 0
 
 
 def _ckan_raw_dataset_exists(qid: str) -> bool:
     """Return True if a CKAN dataset with extras_qid == qid already exists."""
-    r = requests.get(
-        f"{_ckan_url()}/api/3/action/package_search",
-        params={"q": f"extras_qid:{qid}", "rows": 1},
-        timeout=CKAN_TIMEOUT,
-    )
+    r = _get(f"{_ckan_url()}/api/3/action/package_search", params={"q": f"extras_qid:{qid}", "rows": 1})
     return _parse_json(r, "package_search")["result"]["count"] > 0
 
 
@@ -384,15 +396,39 @@ def check_qid_kind(qid: str, expected: str | None) -> None:
 
 def _ckan_fetch_raw_dataset(qid: str) -> dict | None:
     """Return the CKAN package dict for extras_qid == qid, or None if not found."""
-    r = requests.get(
-        f"{_ckan_url()}/api/3/action/package_search",
-        params={"q": f"extras_qid:{qid}", "rows": 1},
-        timeout=CKAN_TIMEOUT,
-    )
+    r = _get(f"{_ckan_url()}/api/3/action/package_search", params={"q": f"extras_qid:{qid}", "rows": 1})
     result = _parse_json(r, "package_search")["result"]
     if result["count"] == 0:
         return None
     return result["results"][0]
+
+
+# Extras of an entry the sync needs to decide on a run already in the catalog. ``fl`` names them
+# ``extras_<key>``; CKAN's answer names them ``<key>``.
+_ENTRY_EXTRAS = ("qid", "dataset_type", "model", "run_timestamp", "created")
+
+
+def ckan_entries_by_qid(page_size: int = 1000) -> dict[str, dict]:
+    """Every catalog entry with a QID, in a few paged ``package_search`` calls instead of one per object.
+
+    Returns:
+        QID -> ``{"id", "title", "extras": [{"key", "value"}]}`` with the extras ``qid``, ``dataset_type``,
+        ``model``, ``run_timestamp`` and ``created`` (when set): enough for ``check_same_kind`` and
+        ``refresh_model_run_title``.
+    """
+    fields = ",".join(["id", "title"] + [f"extras_{key}" for key in _ENTRY_EXTRAS])
+    entries, start = {}, 0
+    while True:
+        r = _get(f"{_ckan_url()}/api/3/action/package_search",
+                 params={"q": "*:*", "fl": fields, "rows": page_size, "start": start, "sort": "id asc"})
+        result = _parse_json(r, "package_search")["result"]
+        for row in result["results"]:
+            if row.get("qid"):
+                entries[row["qid"].upper()] = {"id": row.get("id"), "title": row.get("title", ""),
+                                       "extras": [{"key": key, "value": row[key]} for key in _ENTRY_EXTRAS if row.get(key)]}
+        start += page_size
+        if start >= result["count"] or not result["results"]:
+            return entries
 
 
 # Extras that are only ever set, never cleared, by the sync. package_patch replaces
@@ -579,10 +615,7 @@ def _create_model_once(payload: dict) -> tuple[dict, bool]:
         # two runs first register the same model. Do not assume every 500 is
         # that race: verify the exact active package before accepting it.
         try:
-            response = requests.get(
-                f"{_ckan_url()}/api/3/action/package_show?id={payload['name']}",
-                timeout=CKAN_TIMEOUT,
-            )
+            response = _get(f"{_ckan_url()}/api/3/action/package_show?id={payload['name']}")
             body = _parse_json(response, "package_show after model creation failure")
         except Exception:
             raise create_error
@@ -636,7 +669,7 @@ def create_model(
     """
     card_extras = missing_card_extras() if model_card is None and model_card_missing else model_card_extras(model_card)
     slug = model_qid.lower()
-    r = requests.get(f"{_ckan_url()}/api/3/action/package_show?id={slug}", timeout=CKAN_TIMEOUT)
+    r = _get(f"{_ckan_url()}/api/3/action/package_show?id={slug}")
     body = _parse_json(r, "package_show")
     if body["success"]:
         check_same_kind(body["result"], "model", model_qid)

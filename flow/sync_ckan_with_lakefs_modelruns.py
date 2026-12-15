@@ -13,16 +13,31 @@ from prefect import flow, task
 from prefect.logging import get_run_logger
 
 from tools.ckan_tools import (
-    _ckan_delete_run, _ckan_run_exists, check_qid_kind, create_model_run, ensure_model, refresh_model_run_title,
+    _ckan_delete_run, _ckan_run_exists, check_qid_kind, check_same_kind, ckan_entries_by_qid, create_model_run,
+    ensure_model, refresh_model_run_title,
 )
 from tools.lakefs_tools import ensure_model_fdo, get_model_metadata, get_run_metadata, list_runs
 
 
-def _do_sync_run(run_id: str, lakefs_run_repo: str, log=print, force_recreate: bool = False) -> None:
-    if _ckan_run_exists(run_id):
-        check_qid_kind(run_id, None)    # never skip, update or delete another kind's entry
+def _do_sync_run(run_id: str, lakefs_run_repo: str, log=print, force_recreate: bool = False,
+                 entry: dict | None = None, looked_up: bool = False) -> None:
+    """Register one run, or for a run already in CKAN only bring its title up to date.
+
+    Args:
+        entry: The run's catalog entry from ``ckan_entries_by_qid``, None when it has none.
+        looked_up: ``entry`` is set from that lookup; otherwise CKAN is asked for this run.
+    """
+    if looked_up:
+        exists = entry is not None
+        if exists:
+            check_same_kind(entry, None, run_id)    # never skip, update or delete another kind's entry
+    else:
+        exists = _ckan_run_exists(run_id)
+        if exists:
+            check_qid_kind(run_id, None)
+    if exists:
         if not force_recreate:
-            if refresh_model_run_title(run_id):     # the title shows the run's start
+            if refresh_model_run_title(run_id, entry):     # the title shows the run's start
                 log(f"{run_id}: already in CKAN, title updated.")
             else:
                 log(f"{run_id}: already in CKAN, skipping.")
@@ -113,9 +128,11 @@ def _do_sync_run(run_id: str, lakefs_run_repo: str, log=print, force_recreate: b
 
 
 @task
-def sync_run(run_id: str, lakefs_run_repo: str, force_recreate: bool = False) -> None:
+def sync_run(run_id: str, lakefs_run_repo: str, force_recreate: bool = False,
+             entry: dict | None = None, looked_up: bool = False) -> None:
     logger = get_run_logger()
-    _do_sync_run(run_id, lakefs_run_repo, log=logger.info, force_recreate=force_recreate)
+    _do_sync_run(run_id, lakefs_run_repo, log=logger.info, force_recreate=force_recreate,
+                 entry=entry, looked_up=looked_up)
 
 
 @flow
@@ -141,6 +158,9 @@ def sync_ckan_with_lakefs(lakefs_run_repo: str = "model-runs", force_recreate: b
     logger  = get_run_logger()
     run_ids = list_runs(lakefs_run_repo)
     logger.info(f"Found {len(run_ids)} runs in lakeFS")
-    futures = [sync_run.submit(run_id, lakefs_run_repo, force_recreate) for run_id in run_ids]
+    # One lookup for all runs: a request per run at once is more than CKAN takes, it drops connections.
+    entries = ckan_entries_by_qid()
+    futures = [sync_run.submit(run_id, lakefs_run_repo, force_recreate, entries.get(run_id.upper()), True)
+               for run_id in run_ids]
     for future in futures:
         future.result()

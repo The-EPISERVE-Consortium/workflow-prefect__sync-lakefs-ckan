@@ -10,6 +10,7 @@ can reach the Prefect server:
 
 import os
 
+from prefect.client.schemas.objects import ConcurrencyLimitConfig, ConcurrencyLimitStrategy
 from prefect.runner.storage import GitRepository
 from prefect.schedules import Cron
 
@@ -75,6 +76,8 @@ if __name__ == "__main__":
             "lakefs_benchmarks_repo": os.getenv("LAKEFS_BENCHMARKS_REPO", "benchmarks"),
         },
         cron=os.getenv("BENCHMARKS_SYNC_CRON", "25 * * * *"),
+        # Overlapping runs can upload the same file twice to one CKAN entry.
+        concurrency_limit=ConcurrencyLimitConfig(limit=1, collision_strategy=ConcurrencyLimitStrategy.ENQUEUE),
     )
 
     sync_ckan_with_lakefs_models.from_source(

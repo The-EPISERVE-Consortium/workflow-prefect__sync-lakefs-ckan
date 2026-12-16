@@ -17,7 +17,8 @@ from tools.ckan_tools import (
     benchmark_draft_qids, benchmark_extras, benchmark_status, benchmark_title, check_qid_kind, create_raw_dataset,
     sync_benchmark_definition, sync_benchmark_entry, sync_benchmark_fdo,
 )
-from tools.lakefs_tools import get_raw_dataset_metadata, list_raw_datasets, read_object
+from tools.lakefs_tools import get_raw_dataset_metadata, list_raw_datasets, object_exists_at_head, read_object
+from tools.sharding import shard_qid
 
 def _validate_definition(fdo_path: str, repo: str, metadata: dict, components: list, log=print) -> dict | None:
     """Check the object's benchmark-definition.json against its spec, read at the same commit as the FDO.
@@ -118,7 +119,8 @@ def _do_sync_benchmark_object(fdo_path: str, lakefs_benchmarks_repo: str, log=pr
     log(f"{qid}: done.")
 
 
-def remove_deleted_drafts(listed_qids: set[str]) -> list[str]:
+def remove_deleted_drafts(listed_qids: set[str], lakefs_benchmarks_repo: str = "benchmarks",
+                          log=print) -> list[str]:
     """Delete the CKAN entries of draft benchmarks that are no longer in lakeFS.
 
     Only entries whose extra ``benchmark_status`` is ``draft`` are candidates; final and retired
@@ -127,6 +129,10 @@ def remove_deleted_drafts(listed_qids: set[str]) -> list[str]:
     Args:
         listed_qids: QIDs of every ``.fdo.json`` listed in the repository, readable or not. An empty
             set removes nothing: it looks like a lakeFS problem, not like deletions.
+        lakefs_benchmarks_repo: Repository the listing came from. Each draft's FDO is looked up in it
+            again right before its entry is deleted, since another run may have registered the draft
+            after the listing; the entry is kept if the FDO exists or the lookup fails.
+        log: Progress logging callback.
 
     Returns:
         The QIDs whose entries were deleted.
@@ -134,9 +140,19 @@ def remove_deleted_drafts(listed_qids: set[str]) -> list[str]:
     if not listed_qids:
         return []
     gone = sorted(benchmark_draft_qids() - {qid.upper() for qid in listed_qids})
+    removed = []
     for qid in gone:
+        try:
+            exists = object_exists_at_head(lakefs_benchmarks_repo, f"{shard_qid(qid)}/{qid}.fdo.json")
+        except Exception as e:
+            log(f"{qid}: keeping the draft entry, lakeFS could not be checked ({e})")
+            continue
+        if exists:
+            log(f"{qid}: keeping the draft entry, its FDO exists at the current head.")
+            continue
         _ckan_delete_raw_dataset(qid)
-    return gone
+        removed.append(qid)
+    return removed
 
 
 @task
@@ -162,7 +178,7 @@ def sync_ckan_with_lakefs_benchmarks(lakefs_benchmarks_repo: str = "benchmarks")
     logger.info(f"Found {len(fdo_paths)} benchmark objects in lakeFS")
     # Directly after the listing, so that a draft another run registers meanwhile is not taken for deleted.
     listed = {path.split("/")[-1].removesuffix(".fdo.json") for path in fdo_paths}
-    for qid in remove_deleted_drafts(listed):
+    for qid in remove_deleted_drafts(listed, lakefs_benchmarks_repo, log=logger.info):
         logger.info(f"{qid}: draft no longer in lakeFS, removed from CKAN.")
     futures = [sync_benchmark_object.submit(path, lakefs_benchmarks_repo) for path in fdo_paths]
     for future in futures:

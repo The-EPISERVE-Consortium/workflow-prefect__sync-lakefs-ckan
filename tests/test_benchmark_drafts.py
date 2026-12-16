@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 import flow.sync_ckan_with_lakefs_benchmarks as m
-from tools import ckan_tools
+from tools import ckan_tools, lakefs_tools
 
 QID = "Q1791000000007"
 PATH = f"17/91/00/{QID}/{QID}.fdo.json"
@@ -85,6 +85,7 @@ def ckan(monkeypatch):
     fake = FakeCkan()
     monkeypatch.setattr(ckan_tools.requests, "get", fake.get)
     monkeypatch.setattr(ckan_tools.requests, "post", fake.post)
+    monkeypatch.setattr(m, "object_exists_at_head", lambda repo, path: False, raising=False)
     return fake
 
 
@@ -253,6 +254,33 @@ def test_deleted_draft_entry_is_removed(ckan):
     with patch.object(m, "_ckan_delete_raw_dataset") as delete:
         assert m.remove_deleted_drafts({"Q1791000000008"}) == [QID]
     delete.assert_called_once_with(QID)
+
+
+@pytest.mark.parametrize("check, deleted", [({"return_value": False}, True), ({"return_value": True}, False),
+                                            ({"side_effect": RuntimeError("lakeFS down")}, False)],
+                         ids=["absent", "present", "check-raises"])
+def test_a_draft_is_only_deleted_when_its_fdo_is_absent_at_the_current_head(ckan, check, deleted):
+    ckan.add(extras={"benchmark_status": "draft"})
+    logs = []
+    with patch.object(m, "object_exists_at_head", **check) as exists, \
+         patch.object(m, "_ckan_delete_raw_dataset") as delete:
+        removed = m.remove_deleted_drafts({"Q1791000000008"}, "benchmarks", log=logs.append)
+    exists.assert_called_once_with("benchmarks", PATH)
+    assert removed == ([QID] if deleted else [])
+    assert delete.call_args_list == ([call(QID)] if deleted else [])
+    if "side_effect" in check:
+        assert any(QID in line and "lakeFS down" in line for line in logs)
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_existence_is_read_at_the_commit_the_branch_points_to(exists):
+    repo = MagicMock()
+    repo.branch.return_value.head.id = HEAD
+    repo.ref.return_value.object.return_value.exists.return_value = exists
+    with patch.object(lakefs_tools, "_lakefs_client"), patch.object(lakefs_tools.lakefs, "Repository", return_value=repo):
+        assert lakefs_tools.object_exists_at_head("benchmarks", PATH) is exists
+    repo.ref.assert_called_once_with(HEAD)
+    repo.ref.return_value.object.assert_called_once_with(PATH)
 
 
 @pytest.mark.parametrize("extras", [{"benchmark_status": "final"}, {}, {"benchmark_status": "retired"},

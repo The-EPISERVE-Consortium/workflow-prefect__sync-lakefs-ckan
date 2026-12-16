@@ -508,6 +508,16 @@ def list_raw_datasets(lakefs_processed_repo: str) -> list:
     ]
 
 
+def object_exists_at_head(repo_name: str, path: str) -> bool:
+    """Whether ``path`` exists at the commit the main branch of a repository points to now.
+
+    Raises:
+        Exception: The head cannot be read or lakeFS does not answer; that is not "absent".
+    """
+    repo = lakefs.Repository(repo_name, client=_lakefs_client())
+    return repo.ref(repo.branch(LAKEFS_BRANCH).head.id).object(path).exists()
+
+
 def read_object(repo_name: str, ref: str, path: str, max_bytes: int = 4 * 1024 * 1024) -> bytes:
     """Read one object of a repository at a commit (or branch).
 

@@ -10,6 +10,15 @@ from tools import ckan_tools, lakefs_tools
 import flow.sync_ckan_with_lakefs_benchmarks as flow
 
 COMMIT = "a" * 64
+
+
+@pytest.fixture(autouse=True)
+def existing_entry(monkeypatch):
+    """The flow reads and reconciles an existing entry; that step has its own tests (test_benchmark_drafts)."""
+    monkeypatch.setattr(flow, "_ckan_fetch_raw_dataset", lambda qid: {"id": "p"})
+    monkeypatch.setattr(flow, "sync_benchmark_entry", lambda qid, metadata, pkg: False)
+
+
 CHECKSUM = "b" * 64
 COMPONENT = {"filename": "benchmark-definition.json", "url": f"https://doip.test/doip/retrieve/Q123/benchmark-definition.json?version={COMMIT}",
              "media_type": "application/json", "sha256": CHECKSUM}

@@ -19,6 +19,8 @@ _META = {"qid": "Q1791000000001", "name": "Benchmark 3: Flu", "description": "d"
 def required_env(monkeypatch):
     for key in ("CKAN_API_TOKEN", "LAKEFS_ACCESS_KEY", "LAKEFS_SECRET_KEY"):
         monkeypatch.setenv(key, "x")
+    monkeypatch.setattr(m, "_ckan_fetch_raw_dataset", lambda qid: {"id": "p"})
+    monkeypatch.setattr(m, "sync_benchmark_entry", lambda qid, metadata, pkg: False)
     monkeypatch.setenv("LAKEFS_HOST", "http://test-lakefs")
     monkeypatch.setenv("CKAN_HOST", "http://test-ckan")
 

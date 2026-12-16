@@ -936,17 +936,115 @@ def create_raw_dataset(
         _ckan_upload_resource(pkg["id"], "fdo.json", fdo_bytes, "FDO metadata")
 
     for comp in components:
-        resource = _ckan_api("resource_create", {
-            "package_id":  pkg["id"],
-            "name":        comp["filename"],
-            "url":         comp["url"],
-            "format":      comp["filename"].split(".")[-1].upper(),
-            "description": "Data file",
-        })
-        _ckan_add_preview_view(resource)
+        _ckan_add_data_resource(pkg["id"], comp)
 
     return pkg
 
+
+def _ckan_add_data_resource(pkg_id: str, comp: dict) -> None:
+    resource = _ckan_api("resource_create", {
+        "package_id":  pkg_id,
+        "name":        comp["filename"],
+        "url":         comp["url"],
+        "format":      comp["filename"].split(".")[-1].upper(),
+        "description": "Data file",
+    })
+    _ckan_add_preview_view(resource)
+
+
+# ── Benchmarks ─────────────────────────────────────────────────────────────────
+
+BENCHMARK_GROUP = "type-benchmark-data"
+BENCHMARK_DATASET_TYPE = "benchmark-data"
+BENCHMARK_STATUSES = ("draft", "final", "retired")
+BENCHMARK_PAGE_SIZE = 1000
+
+
+def benchmark_status(profile: dict) -> str:
+    """``draft``, ``final`` or ``retired``; a benchmark FDO without a status is final."""
+    return (profile.get("episerveBenchmark") or {}).get("status") or "final"
+
+
+def benchmark_extras(profile: dict) -> list:
+    """CKAN extras describing a benchmark object (``profile.episerveBenchmark`` of its FDO)."""
+    info = profile.get("episerveBenchmark", {}) or {}
+    extras = [
+        {"key": "benchmark_id",     "value": str(info.get("id", ""))},
+        {"key": "source_qids",      "value": ",".join(info.get("source_qids", []))},
+        {"key": "data_commit",      "value": info.get("data_commit") or ""},
+    ]
+    return [e for e in extras if e["value"]]
+
+
+def benchmark_title(metadata: dict) -> str:
+    """The catalog title of a benchmark; a draft is labelled in it."""
+    title = metadata["name"] or metadata["qid"]
+    return f"{title} [draft]" if benchmark_status(metadata.get("profile", {})) == "draft" else title
+
+
+def sync_benchmark_entry(qid: str, metadata: dict, pkg: dict) -> bool:
+    """Bring the status of an existing benchmark entry, and a draft's content, in step with its FDO.
+
+    An entry that is a draft in CKAN follows its FDO: title, notes, extras, and on finalization the data
+    resources. They are added before the patch that lifts the draft marker, so an interrupted
+    finalization is completed by the next sync. An entry that is final or retired (or has no
+    ``benchmark_status``: it predates drafts) only gets that extra set; its title, notes, resources and
+    views belong to the catalog and stay as they are.
+
+    Args:
+        qid: Benchmark object's persistent identifier.
+        metadata: The FDO as read by ``get_raw_dataset_metadata`` with pinned components.
+        pkg: The object's current catalog entry.
+
+    Returns:
+        Whether anything was written.
+    """
+    profile = metadata.get("profile", {})
+    status = benchmark_status(profile)
+    current = {e["key"]: e["value"] for e in pkg.get("extras", [])}
+    desired = {**current, "benchmark_status": status}
+    patch: dict = {}
+    added = False
+    if current.get("benchmark_status") == "draft":
+        desired["modified"] = metadata["modified"]
+        desired.update({e["key"]: e["value"] for e in benchmark_extras(profile)})
+        for field, value in (("title", benchmark_title(metadata)), ("notes", metadata["description"])):
+            if (pkg.get(field) or "") != (value or ""):
+                patch[field] = value
+        if status != "draft":
+            present = {r.get("name") for r in pkg.get("resources", [])}
+            for comp in metadata["components"]:
+                if comp["filename"] != "benchmark-definition.json" and comp["filename"] not in present:
+                    _ckan_add_data_resource(pkg["id"], comp)
+                    added = True
+    elif status == "draft":
+        return False
+    if desired != current:
+        patch["extras"] = [{"key": k, "value": v} for k, v in desired.items()]
+    if patch:
+        _ckan_api("package_patch", {"id": pkg["id"], **patch})
+    return added or bool(patch)
+
+
+def benchmark_draft_qids() -> set[str]:
+    """QIDs of the entries in group ``type-benchmark-data`` whose extra ``benchmark_status`` is ``draft``."""
+    found, start = set(), 0
+    while True:
+        r = _get(f"{_ckan_url()}/api/3/action/package_search", headers=_ckan_headers(),
+                 params={"fq": f"groups:{BENCHMARK_GROUP}", "rows": BENCHMARK_PAGE_SIZE, "start": start,
+                         "sort": "id asc", "include_private": "true"})
+        result = _parse_json(r, "package_search")["result"]
+        for package in result["results"]:
+            extras = {e["key"]: e["value"] for e in package.get("extras", [])}
+            qid = extras.get("qid", "")
+            if (extras.get("benchmark_status") == "draft"
+                    and extras.get("dataset_type") == BENCHMARK_DATASET_TYPE
+                    and any(g.get("name") == BENCHMARK_GROUP for g in package.get("groups", []))
+                    and qid and package.get("name") == qid.lower()):
+                found.add(qid.upper())
+        start += len(result["results"])
+        if not result["results"] or start >= result["count"]:
+            return found
 
 
 def sync_benchmark_fdo(qid: str, fdo_bytes: bytes, *, package: dict | None = None) -> bool:

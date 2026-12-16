@@ -1122,6 +1122,18 @@ def benchmark_definition_validation(data: bytes) -> dict:
     return validate_spec(document, spec="benchmark-definition").to_dict()
 
 
+def _same_but_for_validator(stored: str | None, validation: dict) -> bool:
+    """Whether a stored ``spec_validation`` equals ``validation`` in everything but the validator's version."""
+    try:
+        document = json.loads(stored or "")
+    except ValueError:
+        return False
+    if not isinstance(document, dict):
+        return False
+    strip = lambda result: {k: v for k, v in result.items() if k != "validator"}
+    return strip(document) == strip(json.loads(json.dumps(validation)))
+
+
 def sync_benchmark_definition(qid: str, components: list[dict], *, package: dict | None = None,
                               validation: dict | None = None) -> bool:
     """Add or reconcile a frozen benchmark definition without changing other resources.
@@ -1132,6 +1144,8 @@ def sync_benchmark_definition(qid: str, components: list[dict], *, package: dict
         package: Newly created package, or None to read the existing catalog entry.
         validation: The definition checked against its spec (``benchmark_definition_validation``); stored on
             the resource as ``spec_valid`` (``true``/``false``) and ``spec_validation`` (JSON). None: left as is.
+            For an unchanged definition, a result that differs only in ``validator`` is not written, so a
+            new ``episerve-specs`` release alone rewrites nothing.
 
     Returns:
         Whether a definition resource was created or updated.
@@ -1171,6 +1185,9 @@ def sync_benchmark_definition(qid: str, components: list[dict], *, package: dict
             and urlparse(current.get("url", ""))._replace(query="", fragment="") == urlparse(url)._replace(query="", fragment="")
             and len(current_versions) == 1 and re.fullmatch(r"[0-9a-f]{40,64}", current_versions[0])):
         wanted["url"] = current["url"]
+    if (validation is not None and current.get("hash") == checksum
+            and _same_but_for_validator(current.get("spec_validation"), validation)):
+        wanted.pop("spec_validation")
     changes = {key: value for key, value in wanted.items() if current.get(key) != value}
     if not changes:
         return False

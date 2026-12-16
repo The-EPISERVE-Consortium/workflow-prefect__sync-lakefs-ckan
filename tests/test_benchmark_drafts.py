@@ -217,7 +217,8 @@ def _existing_final(ckan):
     frozen = _definition("amelag-sars-cov-2.json")
     meta = _final(frozen)
     del meta["profile"]["episerveBenchmark"]["status"]
-    check = ckan_tools.benchmark_definition_validation(frozen)
+    # stamped by the validator that was installed when the entry was last synced, not by the current one
+    check = {**ckan_tools.benchmark_definition_validation(frozen), "validator": "episerve-specs 0.25.0"}
     ckan.add(title="Edited by an admin", extras={"benchmark_id": "5", "custom": "kept"}, resources=[
         {"id": "in", "name": "input.parquet", "url": "old-input"},
         {"id": "ref", "name": "reference.parquet", "url": "old-reference"},
@@ -246,6 +247,29 @@ def test_unrelated_commit_leaves_final_entry_untouched(ckan):
              "components": [{**c, "url": c["url"].replace(NEXT, "e" * 64)} for c in meta["components"]]}
     _sync(moved, frozen)
     assert ckan.writes == []
+
+
+@pytest.mark.parametrize("change", [{"valid": False}, {"version": "0"}, {"spec": "other"},
+                                    {"issues": [{"severity": "warning", "path": "", "message": "new"}]}],
+                         ids=["valid", "version", "spec", "issues"])
+def test_a_validation_that_differs_in_more_than_the_validator_is_written(ckan, change):
+    meta, frozen = _existing_final(ckan)
+    resource = ckan.resources()["benchmark-definition.json"]
+    stored = {**json.loads(resource["spec_validation"]), **change}
+    resource["spec_validation"] = json.dumps(stored, ensure_ascii=False, sort_keys=True)
+    _sync(meta, frozen)
+    assert ckan.writes == ["resource_patch", "package_patch"]
+    current = ckan_tools.benchmark_definition_validation(frozen)
+    assert json.loads(ckan.resources()["benchmark-definition.json"]["spec_validation"]) == current
+
+
+def test_a_changed_definition_is_stamped_with_the_current_validator(ckan):
+    meta, frozen = _existing_final(ckan)
+    ckan.resources()["benchmark-definition.json"]["hash"] = "f" * 64
+    _sync(meta, frozen)
+    stored = json.loads(ckan.resources()["benchmark-definition.json"]["spec_validation"])
+    assert stored == ckan_tools.benchmark_definition_validation(frozen)
+    assert stored["validator"] != "episerve-specs 0.25.0"
 
 
 def test_deleted_draft_entry_is_removed(ckan):

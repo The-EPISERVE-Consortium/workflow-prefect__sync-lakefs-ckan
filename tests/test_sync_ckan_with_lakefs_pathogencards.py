@@ -51,15 +51,15 @@ def extras(payload):
 def test_package_describes_the_card(fdo, card):
     package = pc.package_fields(metadata(fdo, card))
     assert package["name"] == QID.lower()
-    assert package["title"] == fdo["profile"]["display_name"]
+    assert package["title"] == fdo["profile"]["display_name"] + " [draft]"
     assert package["groups"] == [{"name": "type-pathogen-card"}]
     assert package["owner_org"] == "episerve"
     assert package["license_id"] == "cc-zero"
     values = extras(package)
     assert values["dataset_type"] == "pathogen-card"
     assert values["qid"] == QID
-    assert values["card_status"] == "published"
-    assert values["card_version"] == "0.1.0"
+    assert values["card_status"] == "draft"
+    assert values["card_version"] == ""
     assert values["species"] == "Examplevirus fictus (invented)"
     assert values["ncbi_taxon"] == "0"
     assert values["subtypes"] == "a"

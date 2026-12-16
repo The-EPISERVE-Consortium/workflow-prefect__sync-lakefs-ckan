@@ -168,6 +168,7 @@ def test_a_broken_card_does_not_break_the_sync(fdo, content):
 
 def test_a_published_scenario_is_not_labelled(fdo, card):
     card["card"]["status"] = "published"
+    fdo["profile"]["episerveReleases"] = [{"version": "1.0", "commit": "b" * 64, "sha256": "d" * 64}]
     package = sc.package_fields(metadata(fdo, card))
     assert package["title"] == fdo["profile"]["display_name"]
     # it pins a draft pathogen card: a warning, still valid
@@ -232,12 +233,12 @@ def test_an_unchanged_scenario_writes_nothing(fdo, card):
 
 def test_an_edited_scenario_is_updated(fdo, card):
     current = registered(metadata(fdo, card))
-    card["card"]["card_version"] = "0.2.0"
+    card["scenario"]["start_date"] = "2021-09-01"
     meta = sc.card_metadata(json.dumps(fdo).encode(), json.dumps(card).encode(), "c" * 64, read=store(STORE))
     outcome, calls, _, _ = sync(meta, current)
     assert outcome == "updated"
     assert [c[0] for c in calls] == ["package_patch", "resource_patch"]
-    assert extras(calls[0][1])["card_version"] == "0.2.0"
+    assert extras(calls[0][1])["start_date"] == "2021-09-01"
 
 
 def test_a_scenario_without_a_pdf_has_no_document(fdo, card):

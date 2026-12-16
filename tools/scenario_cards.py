@@ -15,6 +15,7 @@ from episerve_specs import check_scenario_pathogen_card
 from episerve_specs import validate as validate_spec
 
 from tools.ckan_tools import _ckan_add_preview_view, _ckan_api, _ckan_fetch_raw_dataset, _ckan_upload_resource, check_same_kind
+from tools.card_releases import latest, releases_of
 from tools.lakefs_tools import LAKEFS_BRANCH, _doip_public_base, _lakefs_client, read_object
 from tools.pathogen_cards import _MAX_ISSUES, _MAX_MESSAGE, _ckan_replace_upload, _record_issues
 from tools.sharding import shard_qid
@@ -107,24 +108,27 @@ def _document(fdo: dict, scenario: dict, commit: str) -> dict | None:
 
 
 def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str, read=None,
-                  pathogen_cards_repo: str = "pathogen-cards") -> dict:
+                  pathogen_cards_repo: str = "pathogen-cards", unpublished: bool = False) -> dict:
     """What CKAN shows about a scenario card.
 
     Args:
         fdo_bytes: The object's ``.fdo.json``.
         card_bytes: Its ``components/scenario-card.json``; may be invalid.
-        commit: The lakeFS commit both were read at.
+        commit: The lakeFS commit the card was read at: that of its latest published version, else the head.
+        unpublished: Whether the card at the head differs from that published version.
         read: Reads ``(repository, ref, path)``; used for the pinned pathogen card.
         pathogen_cards_repo: Repository of the pathogen cards.
     """
     fdo = json.loads(fdo_bytes)
     profile = _dict(fdo.get("profile"))
+    releases = releases_of(profile)
+    release = latest(releases)
     try:
         card = json.loads(card_bytes)
     except (UnicodeDecodeError, json.JSONDecodeError):
         card = None
     document = _dict(card)
-    header, scenario = _dict(document.get("card")), _dict(document.get("scenario"))
+    scenario = _dict(document.get("scenario"))
     section, population = _dict(document.get("pathogen")), _dict(document.get("population"))
     link = _dict(section.get("card"))
     pathogen_card, pin_issues = pinned_card(document, read, pathogen_cards_repo)
@@ -141,8 +145,10 @@ def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str, read=None,
         "commit":         commit,
         "fdo_bytes":      fdo_bytes,
         "card_checksum":  hashlib.sha256(card_bytes).hexdigest(),
-        "card_status":    "published" if header.get("status") == "published" else "draft",
-        "card_version":   _text(header.get("card_version")),
+        "card_status":    "published" if release else "draft",
+        "card_version":   release["version"] if release else "",
+        "card_releases":  json.dumps(releases, ensure_ascii=False),
+        "unpublished_changes": "true" if unpublished else "false",
         "scenario_id":    _text(scenario.get("id")),
         "start_date":     _text(scenario.get("start_date")),
         "data_cutoff":    _text(scenario.get("data_cutoff")),
@@ -166,19 +172,33 @@ def read_card(fdo_path: str, repository: str, pathogen_cards_repo: str = "pathog
     commit = repo.branch(LAKEFS_BRANCH).head.id
     ref = repo.ref(commit)
 
-    def read(path: str) -> bytes:
-        with ref.object(path).reader(mode="rb") as f:
+    def read(path: str, at=ref) -> bytes:
+        with at.object(path).reader(mode="rb") as f:
             return f.read()
 
     fdo_bytes = read(fdo_path)
-    if _dict(json.loads(fdo_bytes).get("profile")).get("additionalType") != DATASET_TYPE:
+    profile = _dict(json.loads(fdo_bytes).get("profile"))
+    if profile.get("additionalType") != DATASET_TYPE:
         return None
     folder = fdo_path.rsplit("/", 1)[0]
-    return card_metadata(fdo_bytes, read(f"{folder}/components/{CARD_FILE}"), commit,
-                         pathogen_cards_repo=pathogen_cards_repo)
+    path = f"{folder}/components/{CARD_FILE}"
+    working = read(path)
+    release = latest(releases_of(profile))
+    if release is None:
+        return card_metadata(fdo_bytes, working, commit, pathogen_cards_repo=pathogen_cards_repo)
+    at = repo.ref(release["commit"])
+    published = read(path, at)
+    # the PDF belongs to the version: take its component entry from the record as it was then
+    fdo = json.loads(fdo_bytes)
+    then = _dict(json.loads(read(fdo_path, at)).get("kernel")).get("fdo:hasComponent")
+    meta = card_metadata(fdo_bytes, published, release["commit"], pathogen_cards_repo=pathogen_cards_repo,
+                         unpublished=working != published)
+    meta["document"] = _document({"kernel": {"fdo:hasComponent": then}}, _dict(json.loads(published).get("scenario")),
+                                 release["commit"])
+    return meta
 
 
-_EXTRAS = ("card_status", "card_version", "scenario_id", "start_date", "data_cutoff", "purpose", "location",
+_EXTRAS = ("card_status", "card_version", "card_releases", "unpublished_changes", "scenario_id", "start_date", "data_cutoff", "purpose", "location",
            "pathogen", "pathogen_card_qid", "pathogen_card_commit", "subtype", "parameters", "population",
            "age_groups", "initial_states", "card_checksum")
 

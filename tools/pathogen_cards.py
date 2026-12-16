@@ -16,6 +16,7 @@ from tools.ckan_tools import (
     CKAN_TIMEOUT,
     _ckan_add_preview_view, _ckan_api, _ckan_fetch_raw_dataset, _ckan_headers, check_same_kind, _ckan_upload_resource, _ckan_url, _parse_json,
 )
+from tools.card_releases import latest, releases_of
 from tools.lakefs_tools import LAKEFS_BRANCH, _doip_public_base, _lakefs_client
 
 GROUP = "type-pathogen-card"
@@ -60,22 +61,25 @@ def _validation(card, fdo) -> dict:
     return result
 
 
-def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str) -> dict:
+def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str, unpublished: bool = False) -> dict:
     """What CKAN shows about a card.
 
     Args:
         fdo_bytes: The object's ``.fdo.json``.
         card_bytes: Its ``components/pathogen-card.json``; may be invalid.
-        commit: The lakeFS commit both were read at.
+        commit: The lakeFS commit the card was read at: that of its latest published version, else the head.
+        unpublished: Whether the card at the head differs from that published version.
     """
     fdo = json.loads(fdo_bytes)
     profile = _dict(fdo.get("profile"))
+    releases = releases_of(profile)
+    release = latest(releases)
     try:
         card = json.loads(card_bytes)
     except (UnicodeDecodeError, json.JSONDecodeError):
         card = None
     document = _dict(card)
-    header, pathogen = _dict(document.get("card")), _dict(document.get("pathogen"))
+    pathogen = _dict(document.get("pathogen"))
     records = [r for r in _list(document.get("records")) if isinstance(r, dict)]
     # parameters with a record in use (not excluded, not superseded by another record)
     covered = {_text(r.get("parameter")) for r in records if not r.get("excluded_reason") and not r.get("superseded_by")}
@@ -89,8 +93,10 @@ def card_metadata(fdo_bytes: bytes, card_bytes: bytes, commit: str) -> dict:
         "commit":         commit,
         "fdo_bytes":      fdo_bytes,
         "card_checksum":  hashlib.sha256(card_bytes).hexdigest(),
-        "card_status":    "published" if header.get("status") == "published" else "draft",
-        "card_version":   _text(header.get("card_version")),
+        "card_status":    "published" if release else "draft",
+        "card_version":   release["version"] if release else "",
+        "card_releases":  json.dumps(releases, ensure_ascii=False),
+        "unpublished_changes": "true" if unpublished else "false",
         "species":        _text(pathogen.get("species")),
         "ncbi_taxon":     _text(_dict(pathogen.get("identifiers")).get("ncbi_taxon")),
         "subtypes":       ",".join(_text(s.get("id")) for s in _list(document.get("subtypes")) if isinstance(s, dict)),
@@ -106,15 +112,21 @@ def read_card(fdo_path: str, repository: str) -> dict | None:
     commit = repo.branch(LAKEFS_BRANCH).head.id
     ref = repo.ref(commit)
 
-    def read(path: str) -> bytes:
-        with ref.object(path).reader(mode="rb") as f:
+    def read(path: str, at=ref) -> bytes:
+        with at.object(path).reader(mode="rb") as f:
             return f.read()
 
     fdo_bytes = read(fdo_path)
-    if _dict(json.loads(fdo_bytes).get("profile")).get("additionalType") != DATASET_TYPE:
+    profile = _dict(json.loads(fdo_bytes).get("profile"))
+    if profile.get("additionalType") != DATASET_TYPE:
         return None
-    folder = fdo_path.rsplit("/", 1)[0]
-    return card_metadata(fdo_bytes, read(f"{folder}/components/{CARD_FILE}"), commit)
+    path = fdo_path.rsplit("/", 1)[0] + f"/components/{CARD_FILE}"
+    working = read(path)
+    release = latest(releases_of(profile))
+    if release is None:
+        return card_metadata(fdo_bytes, working, commit)
+    published = read(path, repo.ref(release["commit"]))
+    return card_metadata(fdo_bytes, published, release["commit"], unpublished=working != published)
 
 
 def package_fields(meta: dict) -> dict:
@@ -126,7 +138,7 @@ def package_fields(meta: dict) -> dict:
         "modified": meta["modified"],
         "additional_type": DATASET_TYPE,
         "access": meta["access"] or "open",
-        **{key: meta[key] for key in ("card_status", "card_version", "species", "ncbi_taxon", "subtypes",
+        **{key: meta[key] for key in ("card_status", "card_version", "card_releases", "unpublished_changes", "species", "ncbi_taxon", "subtypes",
                                       "record_count", "parameters", "card_checksum")},
         "fdo_checksum": hashlib.sha256(meta["fdo_bytes"]).hexdigest(),
         "pathogen_card_valid": "true" if valid else "false",

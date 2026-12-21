@@ -1,0 +1,58 @@
+{
+  "language": "en",
+  "source": "https://data.gesis.org/tweetscov19/",
+  "fields": [
+    {
+      "name": "tweet_id",
+      "description": "Tweet ID"
+    },
+    {
+      "name": "username",
+      "description": "Hashed username"
+    },
+    {
+      "name": "timestamp",
+      "description": "Time of the tweet (UTC)"
+    },
+    {
+      "name": "followers",
+      "description": "Number of followers"
+    },
+    {
+      "name": "friends",
+      "description": "Number of friends"
+    },
+    {
+      "name": "retweets",
+      "description": "Number of retweets"
+    },
+    {
+      "name": "favorites",
+      "description": "Number of favorites"
+    },
+    {
+      "name": "entities",
+      "description": "Linked Wikipedia entities as text:entity:score;, or null;"
+    },
+    {
+      "name": "sentiment",
+      "description": "SentiStrength scores, positive (1 to 5) then negative (-1 to -5), e.g. 2 -1"
+    },
+    {
+      "name": "mentions",
+      "description": "Mentioned users, space-separated, or null;"
+    },
+    {
+      "name": "hashtags",
+      "description": "Hashtags, space-separated, or null;"
+    },
+    {
+      "name": "urls",
+      "description": "URLs joined with :-: , or null;"
+    },
+    {
+      "name": "keywords",
+      "description": "Matched seed keywords, separated by ;. Only available from January 2021 on, empty before"
+    }
+  ]
+}

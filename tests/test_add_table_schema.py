@@ -202,3 +202,36 @@ def test_an_unknown_component_is_refused(repo):
     repo.schema_arg = repo.schema_arg.replace("a.parquet=", "b.parquet=")
     with pytest.raises(SystemExit):
         run(repo, "--apply")
+
+
+def test_a_large_data_file_is_not_downloaded_whole(repo):
+    """Only the Parquet footer is needed; TweetsCOV19 is several gigabytes."""
+    repo.commits["c0"][DATA] = parquet_large()
+    size, read = len(repo.commits["c0"][DATA]), []
+    plain = repo.ref
+
+    def ref(commit):
+        def obj(path):
+            inner = plain(commit).object(path)
+            if path != DATA:
+                return inner
+
+            class Counting(io.BytesIO):
+                def read(self, n=-1):
+                    data = super().read(n)
+                    read.append(len(data))
+                    return data
+
+            return SimpleNamespace(stat=inner.stat,
+                                   reader=lambda **kw: Counting(repo.commits[commit][path]))
+        return SimpleNamespace(object=obj)
+
+    repo.ref = ref
+    assert run(repo) == 0
+    assert 0 < sum(read) < size / 10
+
+
+def parquet_large():
+    buf = io.BytesIO()
+    pq.write_table(pa.table({"old": [f"row-{i}" for i in range(200_000)]}), buf)
+    return buf.getvalue()

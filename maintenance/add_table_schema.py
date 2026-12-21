@@ -11,7 +11,6 @@ LAKEFS_SECRET_KEY environment of the sync flows.
 """
 
 import argparse
-import io
 import json
 import sys
 from pathlib import Path
@@ -64,7 +63,8 @@ def _build(repo, commit: str, qid: str, schemas: dict) -> tuple[str, dict, list[
     paths, changed = [], False
     for name, raw in schemas.items():
         path = f"{shard}/components/{name}"
-        columns = [(f.name, str(f.type)) for f in pq.read_schema(io.BytesIO(_read(repo, commit, path)))]
+        with repo.ref(commit).object(path).reader(mode="rb") as f:  # range reads: only the footer is fetched
+            columns = [(f.name, str(f.type)) for f in pq.read_schema(f)]
         described, warnings = component_table_schema(raw, columns, None)
         for warning in warnings:
             print(f"{name}: {warning}")

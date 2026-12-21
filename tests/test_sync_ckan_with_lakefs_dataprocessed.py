@@ -379,6 +379,12 @@ _METADATA = {
 
 
 class TestDoSyncRawDataset:
+
+    @pytest.fixture(autouse=True)
+    def no_file_sync(self):
+        """The files of existing entries are covered by test_sync_table_schema.py."""
+        with patch.object(m, "_sync_files"):
+            yield
     def test_touches_modified_when_already_in_ckan(self):
         with patch.object(m, "_ckan_raw_dataset_exists", return_value=True), \
              patch.object(m, "get_raw_dataset_metadata", return_value=_METADATA), \

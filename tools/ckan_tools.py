@@ -941,8 +941,57 @@ def create_raw_dataset(
     return pkg
 
 
+def _table_schema_text(comp: dict) -> str:
+    """The component's ``tableSchema`` as stored on its resource (``table_schema``), or ``""``."""
+    schema = comp.get("table_schema")
+    return json.dumps(schema, ensure_ascii=False) if schema else ""
+
+
+def sync_resource_schemas(qid: str, components: list) -> int:
+    """Make ``table_schema`` of an existing package's data resources equal the record's.
+
+    A component without a ``tableSchema`` clears the field, so the catalog never shows the columns of an
+    earlier file. A resource field and not an extra: Solr limits the size of an extra.
+
+    Returns:
+        Number of resources patched.
+    """
+    pkg = _ckan_fetch_raw_dataset(qid)
+    if pkg is None:
+        raise RuntimeError(f"Dataset {qid} does not exist in CKAN")
+    wanted = {comp["filename"]: _table_schema_text(comp) for comp in components}
+    patched = 0
+    for resource in pkg.get("resources", []):
+        name = resource.get("name")
+        if name in wanted and (resource.get("table_schema") or "") != wanted[name]:
+            _ckan_api("resource_patch", {"id": resource["id"], "table_schema": wanted[name]})
+            patched += 1
+    return patched
+
+
+def sync_dataset_fdo(qid: str, fdo_bytes: bytes) -> bool:
+    """Keep the uploaded ``fdo.json`` of a dataset package equal to its record in lakeFS.
+
+    Every download run stamps new ``kernel.modified`` and ``prov:generatedAtTime`` values, so these two
+    are left out of the comparison: an upload for them alone would mark every dataset as changed daily.
+
+    Returns:
+        Whether the resource was created or replaced.
+    """
+    pkg = _ckan_fetch_raw_dataset(qid)
+    if pkg is None:
+        raise RuntimeError(f"Dataset {qid} does not exist in CKAN")
+    fdo = json.loads(fdo_bytes)
+    (fdo.get("kernel") or {}).pop("modified", None)
+    (fdo.get("provenance") or {}).pop("prov:generatedAtTime", None)
+    checksum = hashlib.sha256(json.dumps(fdo, sort_keys=True).encode()).hexdigest()
+    return sync_json_upload(pkg, "fdo.json", fdo_bytes, "FDO metadata", checksum=checksum)
+
+
 def _ckan_add_data_resource(pkg_id: str, comp: dict) -> None:
+    schema = _table_schema_text(comp)
     resource = _ckan_api("resource_create", {
+        **({"table_schema": schema} if schema else {}),
         "package_id":  pkg_id,
         "name":        comp["filename"],
         "url":         comp["url"],
@@ -1071,11 +1120,12 @@ def sync_benchmark_fdo(qid: str, fdo_bytes: bytes, *, package: dict | None = Non
     return sync_json_upload(pkg, "fdo.json", fdo_bytes, "FDO metadata")
 
 
-def sync_json_upload(pkg: dict, name: str, content: bytes, description: str) -> bool:
+def sync_json_upload(pkg: dict, name: str, content: bytes, description: str, *, checksum: str | None = None) -> bool:
     """Keep the uploaded JSON resource ``name`` of a package equal to ``content``.
 
     The resource is created when missing, and replaced in place (same resource, same views) when its
-    ``hash`` is not the SHA-256 of ``content``; an upload from before the hash was kept is replaced once.
+    ``hash`` is not ``checksum`` (the SHA-256 of ``content`` when omitted); an upload from before the hash was
+    kept is replaced once.
 
     Returns:
         Whether the resource was created or replaced.
@@ -1083,7 +1133,7 @@ def sync_json_upload(pkg: dict, name: str, content: bytes, description: str) -> 
     Raises:
         RuntimeError: CKAN refuses the upload.
     """
-    checksum = hashlib.sha256(content).hexdigest()
+    checksum = checksum or hashlib.sha256(content).hexdigest()
     current = next((item for item in pkg.get("resources", []) if item.get("name") == name), None)
     if current is not None and current.get("hash") == checksum:
         return False

@@ -66,6 +66,10 @@ Publications are written through the API server (`episerve publication add`, `im
 
 Scans `data-processed` in lakeFS for `.fdo.json` sidecar files, reads the FDO metadata, and registers any new datasets as CKAN datasets in the `type-raw-data` group. Supports `update=True` to overwrite metadata of already-registered entries.
 
+For entries that exist, the flow also keeps two things equal to the record: the `table_schema` field of each
+data resource (the column descriptions, from `tableSchema`; cleared when the record has none) and the
+uploaded `fdo.json`. A change of the record's timestamps alone uploads nothing.
+
 ## Project structure
 
 ```

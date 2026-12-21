@@ -13,10 +13,21 @@ from tools.ckan_tools import (
     _ckan_raw_dataset_exists,
     check_qid_kind,
     create_raw_dataset,
+    sync_dataset_fdo,
+    sync_resource_schemas,
     touch_raw_dataset_modified_if_changed,
     update_raw_dataset,
 )
 from tools.lakefs_tools import get_raw_dataset_metadata, list_raw_datasets
+
+
+def _sync_files(qid: str, metadata: dict, log) -> None:
+    """Bring the column descriptions and the fdo.json of an existing entry up to the record."""
+    patched = sync_resource_schemas(qid, metadata["components"])
+    if patched:
+        log(f"{qid}: column descriptions updated on {patched} resource(s).")
+    if metadata["fdo_bytes"] and sync_dataset_fdo(qid, metadata["fdo_bytes"]):
+        log(f"{qid}: fdo.json replaced.")
 
 
 def _do_sync_raw_dataset(fdo_path: str, lakefs_processed_repo: str, log=print, force_recreate: bool = False, update: bool = False) -> None:
@@ -55,6 +66,7 @@ def _do_sync_raw_dataset(fdo_path: str, lakefs_processed_repo: str, log=print, f
                 log(f"{qid}: updated: {diff}")
             else:
                 log(f"{qid}: already up to date.")
+            _sync_files(qid, metadata, log)
             return
         if not force_recreate:
             touched = touch_raw_dataset_modified_if_changed(
@@ -65,6 +77,7 @@ def _do_sync_raw_dataset(fdo_path: str, lakefs_processed_repo: str, log=print, f
                 metadata.get("access", ""),
             )
             log(f"{qid}: {'modified timestamp updated.' if touched else 'already up to date, skipping.'}")
+            _sync_files(qid, metadata, log)
             return
         log(f"{qid}: already in CKAN, overwriting.")
         _ckan_delete_raw_dataset(qid)

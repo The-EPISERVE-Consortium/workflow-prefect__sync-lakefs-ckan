@@ -569,6 +569,7 @@ def get_raw_dataset_metadata(fdo_path: str, lakefs_processed_repo: str, *, pin_c
                 "filename":   comp_id,
                 "url":        f"{doip_base}/doip/retrieve/{qid}/{comp_id}" + (f"?version={commit}" if commit else ""),
                 "media_type": media_type,
+                **({"table_schema": comp["tableSchema"]} if comp.get("tableSchema") else {}),
             })
 
     return {

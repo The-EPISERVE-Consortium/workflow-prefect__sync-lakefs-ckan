@@ -1,4 +1,5 @@
 prefect>=3.0
 lakefs
 requests
+pyarrow
 episerve-specs @ https://github.com/The-EPISERVE-Consortium/episerve_specs/archive/refs/tags/v0.30.0.tar.gz
